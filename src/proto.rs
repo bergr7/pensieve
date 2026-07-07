@@ -25,6 +25,8 @@ pub enum Request {
     Archive { workstream_id: i64 },
     ResolveBullet { bullet_id: i64, resolved: bool },
     History { filter: Option<String> },
+    /// A Claude Code hook payload forwarded verbatim by `handoff hook`.
+    Hook { event: serde_json::Value },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

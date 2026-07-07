@@ -59,6 +59,18 @@ CREATE INDEX IF NOT EXISTS idx_note_ws ON suspend_note(workstream_id, ts);
 CREATE INDEX IF NOT EXISTS idx_bullet_note ON bullet(note_id, field, ord);
 ";
 
+/// Idempotent column additions for databases created by older versions.
+fn migrate(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(workstream)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !cols.iter().any(|c| c == "session_id") {
+        conn.execute_batch("ALTER TABLE workstream ADD COLUMN session_id TEXT;")?;
+    }
+    Ok(())
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -81,6 +93,7 @@ fn row_workstream(r: &Row) -> rusqlite::Result<Workstream> {
         branch: r.get("branch")?,
         agent_kind: AgentKind::parse(&r.get::<_, String>("agent_kind")?),
         tmux_target: r.get("tmux_target")?,
+        session_id: r.get("session_id")?,
         created_at: parse_ts(&r.get::<_, String>("created_at")?),
         status: Status::parse(&r.get::<_, String>("status")?),
         status_since: parse_ts(&r.get::<_, String>("status_since")?),
@@ -124,6 +137,7 @@ impl Store {
         let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Store { conn })
     }
 
@@ -133,23 +147,28 @@ impl Store {
             .query_row("SELECT * FROM workstream WHERE id=?1", [id], row_workstream)?)
     }
 
-    /// Track a discovered pane. Reuses a live workstream for the same pane or
-    /// repo+branch; reopens an archived one instead of duplicating it.
+    /// Track a discovered candidate. Reuses a live workstream for the same
+    /// session, pane, or repo+branch; reopens an archived one instead of
+    /// duplicating it. Known identities are never clobbered with NULLs.
     pub fn track(&mut self, c: &Candidate, now: DateTime<Utc>) -> Result<Workstream> {
         let existing: Option<i64> = self
             .conn
             .query_row(
                 "SELECT id FROM workstream
-                 WHERE status != 'archived' AND (tmux_target = ?1 OR (repo_path = ?2 AND branch = ?3))
+                 WHERE status != 'archived' AND (
+                       (?1 IS NOT NULL AND session_id = ?1)
+                    OR (?2 IS NOT NULL AND tmux_target = ?2)
+                    OR (repo_path = ?3 AND branch = ?4))
                  ORDER BY id DESC LIMIT 1",
-                params![c.tmux_target, c.repo_path, c.branch],
+                params![c.session_id, c.tmux_target, c.repo_path, c.branch],
                 |r| r.get(0),
             )
             .optional()?;
         if let Some(id) = existing {
             self.conn.execute(
-                "UPDATE workstream SET tmux_target=?1, agent_kind=?2 WHERE id=?3",
-                params![c.tmux_target, c.agent_kind.as_str(), id],
+                "UPDATE workstream SET tmux_target=COALESCE(?1, tmux_target),
+                        session_id=COALESCE(?2, session_id), agent_kind=?3 WHERE id=?4",
+                params![c.tmux_target, c.session_id, c.agent_kind.as_str(), id],
             )?;
             return self.workstream(id);
         }
@@ -166,19 +185,34 @@ impl Store {
             .optional()?;
         if let Some(id) = archived {
             self.conn.execute(
-                "UPDATE workstream SET status='running', status_since=?1, tmux_target=?2, agent_kind=?3 WHERE id=?4",
-                params![ts(now), c.tmux_target, c.agent_kind.as_str(), id],
+                "UPDATE workstream SET status='running', status_since=?1, tmux_target=?2,
+                        session_id=COALESCE(?3, session_id), agent_kind=?4 WHERE id=?5",
+                params![ts(now), c.tmux_target, c.session_id, c.agent_kind.as_str(), id],
             )?;
             self.add_event(id, "reopened", now)?;
             return self.workstream(id);
         }
 
         self.conn.execute(
-            "INSERT INTO workstream (name, repo_path, branch, agent_kind, tmux_target, created_at, status, status_since)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?6)",
-            params![c.name, c.repo_path, c.branch, c.agent_kind.as_str(), c.tmux_target, ts(now)],
+            "INSERT INTO workstream (name, repo_path, branch, agent_kind, tmux_target, session_id, created_at, status, status_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?7)",
+            params![c.name, c.repo_path, c.branch, c.agent_kind.as_str(), c.tmux_target, c.session_id, ts(now)],
         )?;
         self.workstream(self.conn.last_insert_rowid())
+    }
+
+    /// Look up the non-archived workstream bound to a native session id
+    /// (used to route Claude Code hook events).
+    pub fn workstream_by_session(&self, session_id: &str) -> Result<Option<Workstream>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM workstream WHERE session_id = ?1 AND status != 'archived'
+                 ORDER BY id DESC LIMIT 1",
+                [session_id],
+                row_workstream,
+            )
+            .optional()?)
     }
 
     pub fn active_workstreams(&self) -> Result<Vec<Workstream>> {
@@ -497,7 +531,8 @@ mod tests {
 
     fn candidate() -> Candidate {
         Candidate {
-            tmux_target: "%3".into(),
+            tmux_target: Some("%3".into()),
+            session_id: None,
             display: "dev:1 vim".into(),
             name: "myrepo".into(),
             repo_path: "/tmp/myrepo".into(),
@@ -532,6 +567,58 @@ mod tests {
         assert_eq!(b.status, Status::Running);
         let hist = s.history(None).unwrap();
         assert!(hist.iter().any(|e| e.kind == "reopened"));
+    }
+
+    #[test]
+    fn track_matches_by_session_id() {
+        let mut s = store();
+        let now = Utc::now();
+        let mut c = candidate();
+        c.tmux_target = None;
+        c.session_id = Some("sess-1".into());
+        let a = s.track(&c, now).unwrap();
+
+        // Same session rediscovered from a different cwd → same workstream,
+        // and a later pane binding doesn't erase the session id.
+        let mut c2 = c.clone();
+        c2.repo_path = "/tmp/elsewhere".into();
+        let b = s.track(&c2, now).unwrap();
+        assert_eq!(a.id, b.id);
+
+        let mut pane = candidate(); // tmux pane, same repo+branch, no session
+        pane.session_id = None;
+        let d = s.track(&pane, now).unwrap();
+        assert_eq!(d.id, a.id);
+        assert_eq!(d.session_id.as_deref(), Some("sess-1"));
+        assert_eq!(d.tmux_target.as_deref(), Some("%3"));
+
+        assert_eq!(
+            s.workstream_by_session("sess-1").unwrap().unwrap().id,
+            a.id
+        );
+        assert!(s.workstream_by_session("sess-2").unwrap().is_none());
+    }
+
+    #[test]
+    fn migration_adds_session_id_to_v1_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.keep().join("old.db");
+        // A database created before the session_id column existed.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE workstream (
+                id INTEGER PRIMARY KEY, name TEXT NOT NULL, repo_path TEXT NOT NULL,
+                branch TEXT NOT NULL, agent_kind TEXT NOT NULL, tmux_target TEXT,
+                created_at TEXT NOT NULL, status TEXT NOT NULL, status_since TEXT NOT NULL);
+             INSERT INTO workstream VALUES (1,'old','/tmp/old','main','generic','%9',
+                '2026-07-01T00:00:00Z','running','2026-07-01T00:00:00Z');",
+        )
+        .unwrap();
+        drop(conn);
+        let s = Store::open(&path).unwrap();
+        let ws = s.workstream(1).unwrap();
+        assert_eq!(ws.name, "old");
+        assert_eq!(ws.session_id, None);
     }
 
     #[test]

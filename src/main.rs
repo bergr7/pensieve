@@ -11,8 +11,20 @@ fn main() -> Result<()> {
                 println!("handoff {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
+            // Invoked by Claude Code on Stop/Notification/…; forwards the
+            // payload to handoffd. Must stay quiet and exit 0 no matter what.
+            "hook" => {
+                let paths = handoff::paths::Paths::new()?;
+                let _ = handoff::hooks::forward(&paths);
+                return Ok(());
+            }
+            "install-hooks" => return handoff::hooks::install(),
+            "uninstall-hooks" => return handoff::hooks::uninstall(),
             other => {
-                eprintln!("unknown argument: {other}\nusage: handoff [--version]");
+                eprintln!(
+                    "unknown argument: {other}\n\
+                     usage: handoff [--version | install-hooks | uninstall-hooks]"
+                );
                 std::process::exit(2);
             }
         }

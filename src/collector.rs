@@ -20,7 +20,7 @@ const SELF_BINS: &[&str] = &["handoff", "handoffd"];
 
 const SEP: char = '\u{1f}';
 
-fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(bin).args(args).output().ok()?;
     if !out.status.success() {
         return None;
@@ -33,7 +33,7 @@ fn is_shell(cmd: &str) -> bool {
 }
 
 /// (toplevel, branch) if `dir` is inside a git worktree.
-fn git_repo(dir: &str) -> Option<(String, String)> {
+pub(crate) fn git_repo(dir: &str) -> Option<(String, String)> {
     let out = cmd_stdout("git", &["-C", dir, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"])?;
     let mut lines = out.lines();
     let top = lines.next()?.trim().to_string();
@@ -41,7 +41,7 @@ fn git_repo(dir: &str) -> Option<(String, String)> {
     Some((top, branch))
 }
 
-fn git_changes(repo: &str) -> FilesChanged {
+pub(crate) fn git_changes(repo: &str) -> FilesChanged {
     let files = cmd_stdout("git", &["-C", repo, "status", "--porcelain"])
         .map(|out| {
             out.lines()
@@ -57,16 +57,16 @@ fn git_changes(repo: &str) -> FilesChanged {
     FilesChanged { files, shortstat }
 }
 
-struct Pane {
-    id: String,
-    session: String,
-    window_index: String,
-    window_name: String,
-    command: String,
-    path: String,
+pub(crate) struct Pane {
+    pub(crate) id: String,
+    pub(crate) session: String,
+    pub(crate) window_index: String,
+    pub(crate) window_name: String,
+    pub(crate) command: String,
+    pub(crate) path: String,
 }
 
-fn list_panes() -> Vec<Pane> {
+pub(crate) fn list_panes() -> Vec<Pane> {
     let fmt = format!(
         "#{{pane_id}}{SEP}#{{session_name}}{SEP}#{{window_index}}{SEP}#{{window_name}}{SEP}#{{pane_current_command}}{SEP}#{{pane_current_path}}"
     );
@@ -101,6 +101,54 @@ fn pane_tail(pane_id: &str) -> Option<String> {
     Some(s)
 }
 
+/// Fans out to the native collectors, with the generic tmux/git collector as
+/// the always-on fallback.
+pub struct MultiCollector {
+    generic: GenericCollector,
+    claude: Option<crate::claude::ClaudeCollector>,
+}
+
+impl MultiCollector {
+    pub fn detect() -> MultiCollector {
+        MultiCollector {
+            generic: GenericCollector,
+            claude: crate::claude::ClaudeCollector::detect(),
+        }
+    }
+}
+
+impl Collector for MultiCollector {
+    /// Native candidates first, then generic panes minus the ones a native
+    /// candidate already covers (same pane, or a claude pane in a repo+branch
+    /// a claude session already claims).
+    fn discover(&self) -> Vec<Candidate> {
+        let mut out: Vec<Candidate> =
+            self.claude.as_ref().map(|c| c.discover()).unwrap_or_default();
+        let generic = self.generic.discover();
+        for g in generic {
+            let covered = out.iter().any(|c| {
+                (g.tmux_target.is_some() && c.tmux_target == g.tmux_target)
+                    || (g.agent_kind == AgentKind::ClaudeCode
+                        && c.repo_path == g.repo_path
+                        && c.branch == g.branch)
+            });
+            if !covered {
+                out.push(g);
+            }
+        }
+        out
+    }
+
+    fn snapshot(&self, ws: &Workstream) -> SnapData {
+        if ws.agent_kind == AgentKind::ClaudeCode && ws.session_id.is_some() {
+            if let Some(claude) = &self.claude {
+                return claude.snapshot(ws);
+            }
+        }
+        self.generic.snapshot(ws)
+    }
+}
+
 #[derive(Default)]
 pub struct GenericCollector;
 
@@ -117,7 +165,8 @@ impl Collector for GenericCollector {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| repo_path.clone());
                 Candidate {
-                    tmux_target: p.id.clone(),
+                    tmux_target: Some(p.id.clone()),
+                    session_id: None,
                     display: format!("{}:{} {}", p.session, p.window_index, p.window_name),
                     name,
                     repo_path,

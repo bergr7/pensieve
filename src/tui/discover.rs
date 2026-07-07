@@ -37,7 +37,7 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
 
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" track a pane", t.accent()),
+            Span::styled(" track a session", t.accent()),
             Span::styled(
                 format!(" · {} untracked", st.candidates.len()),
                 t.dim(),
@@ -49,7 +49,7 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
     if st.candidates.is_empty() {
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "   no untracked tmux panes found — is tmux running?",
+                "   nothing untracked — no recent claude sessions, no tmux panes",
                 t.dim(),
             ))),
             list,

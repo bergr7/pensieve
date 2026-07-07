@@ -1,7 +1,7 @@
 //! handoffd: watches agent sessions, persists state, serves the TUI over a
 //! unix socket with a JSON-lines protocol.
 
-use crate::collector::{Collector, GenericCollector};
+use crate::collector::{Collector, MultiCollector};
 use crate::model::sort_board;
 use crate::paths::Paths;
 use crate::proto::{Envelope, Payload, Request, ServerMsg};
@@ -26,7 +26,7 @@ pub async fn run(paths: Paths) -> Result<()> {
     let _ = std::fs::remove_file(&paths.sock);
 
     let store: SharedStore = Arc::new(Mutex::new(Store::open(&paths.db)?));
-    let collector: SharedCollector = Arc::new(GenericCollector);
+    let collector: SharedCollector = Arc::new(MultiCollector::detect());
     let (tx, _) = broadcast::channel::<()>(64);
 
     let listener = UnixListener::bind(&paths.sock)?;
@@ -163,16 +163,21 @@ fn process(
         ),
         Request::Discover => {
             drop(s); // discovery shells out; don't hold the store lock
-            let tracked: Vec<Option<String>> = {
+            let tracked: Vec<(Option<String>, Option<String>)> = {
                 let s = store.lock().unwrap();
                 s.active_workstreams()
-                    .map(|ws| ws.into_iter().map(|w| w.tmux_target).collect())
+                    .map(|ws| ws.into_iter().map(|w| (w.tmux_target, w.session_id)).collect())
                     .unwrap_or_default()
             };
             let candidates = collector
                 .discover()
                 .into_iter()
-                .filter(|c| !tracked.iter().any(|t| t.as_deref() == Some(&c.tmux_target)))
+                .filter(|c| {
+                    !tracked.iter().any(|(pane, session)| {
+                        (c.tmux_target.is_some() && *pane == c.tmux_target)
+                            || (c.session_id.is_some() && *session == c.session_id)
+                    })
+                })
                 .collect();
             (Ok(Payload::Candidates { candidates }), false)
         }
@@ -216,5 +221,35 @@ fn process(
                 .map_err(|e| e.to_string()),
             false,
         ),
+        // Hook payloads for untracked sessions are silently dropped: hooks
+        // fire for every Claude session on the machine, tracked or not.
+        Request::Hook { event } => {
+            let ws = crate::claude::hook_transition(&event).and_then(|t| {
+                s.workstream_by_session(&t.session_id).unwrap_or(None).map(|ws| (ws, t))
+            });
+            let Some((ws, t)) = ws else { return (Ok(Payload::Unit), false) };
+            let changed = s.apply_status(&ws, t.status, now).unwrap_or(false);
+            if changed {
+                if let Some(summary) = t.summary {
+                    let mut data = s
+                        .latest_snapshot(ws.id)
+                        .ok()
+                        .flatten()
+                        .map(|snap| snap.data)
+                        .unwrap_or(crate::model::SnapData {
+                            status: t.status,
+                            last_command: None,
+                            files: Default::default(),
+                            summary: None,
+                            exit_code: None,
+                            pane_alive: true,
+                        });
+                    data.status = t.status;
+                    data.summary = Some(summary);
+                    let _ = s.insert_snapshot_if_changed(ws.id, &data, now);
+                }
+            }
+            (Ok(Payload::Unit), changed)
+        }
     }
 }

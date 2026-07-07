@@ -1,5 +1,7 @@
+pub mod claude;
 pub mod client;
 pub mod collector;
+pub mod hooks;
 pub mod daemon;
 pub mod model;
 pub mod paths;

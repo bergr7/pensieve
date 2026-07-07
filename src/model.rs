@@ -125,6 +125,9 @@ pub struct Workstream {
     pub branch: String,
     pub agent_kind: AgentKind,
     pub tmux_target: Option<String>,
+    /// Native session identity (Claude Code session id) when known.
+    #[serde(default)]
+    pub session_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub status: Status,
     pub status_since: DateTime<Utc>,
@@ -188,10 +191,14 @@ pub struct NewBullet {
     pub carried_from: Option<i64>,
 }
 
-/// A tmux pane the generic collector found that could become a workstream.
+/// Something a collector found that could become a workstream: a tmux pane,
+/// a Claude Code session (CLI or Desktop), or both when they line up.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Candidate {
-    pub tmux_target: String,
+    #[serde(default)]
+    pub tmux_target: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
     pub display: String,
     pub name: String,
     pub repo_path: String,
@@ -309,6 +316,7 @@ mod tests {
             branch: "main".into(),
             agent_kind: AgentKind::Generic,
             tmux_target: None,
+            session_id: None,
             created_at: Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap(),
             status,
             status_since: Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap()
