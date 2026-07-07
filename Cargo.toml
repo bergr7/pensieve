@@ -1,0 +1,33 @@
+[package]
+name = "handoff"
+version = "0.1.0"
+edition = "2021"
+description = "Ready-to-resume ritual for parallel coding-agent sessions"
+license = "MIT"
+
+[lib]
+name = "handoff"
+path = "src/lib.rs"
+
+[[bin]]
+name = "handoff"
+path = "src/main.rs"
+
+[[bin]]
+name = "handoffd"
+path = "src/bin/handoffd.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+crossterm = "0.28"
+dirs = "5"
+ratatui = "0.29"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
+tui-textarea = "0.7"
+
+[dev-dependencies]
+tempfile = "3"

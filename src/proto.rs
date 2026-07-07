@@ -1,0 +1,45 @@
+//! JSON-lines protocol over the unix socket between `handoff` and `handoffd`.
+//!
+//! Client → daemon: one `Envelope` per line. Daemon → client: one `ServerMsg`
+//! per line — either a reply correlated by id, or an unsolicited `changed`
+//! event telling the client to refetch.
+
+use crate::model::{BoardRow, Candidate, Detail, HistoryEntry, NewBullet};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Envelope {
+    pub id: u64,
+    pub req: Request,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    Board,
+    Discover,
+    Track { candidate: Candidate },
+    Detail { workstream_id: i64 },
+    Suspend { workstream_id: i64, duration_secs: i64, bullets: Vec<NewBullet> },
+    MarkResumed { workstream_id: i64 },
+    Archive { workstream_id: i64 },
+    ResolveBullet { bullet_id: i64, resolved: bool },
+    History { filter: Option<String> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Payload {
+    Board { rows: Vec<BoardRow> },
+    Candidates { candidates: Vec<Candidate> },
+    Detail { detail: Box<Detail> },
+    History { entries: Vec<HistoryEntry> },
+    Unit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Reply { id: u64, result: Result<Payload, String> },
+    Changed,
+}

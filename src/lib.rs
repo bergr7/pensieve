@@ -1,0 +1,9 @@
+pub mod client;
+pub mod collector;
+pub mod daemon;
+pub mod model;
+pub mod paths;
+pub mod proto;
+pub mod store;
+pub mod theme;
+pub mod tui;
