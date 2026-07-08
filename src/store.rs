@@ -288,11 +288,18 @@ impl Store {
         Ok(out)
     }
 
+    /// The latest note of the workstream's *current life*: archiving draws a
+    /// line — notes from before it stay searchable in the archive but no
+    /// longer feed the resume view, the carry-over, or the board hint, so a
+    /// reopened workstream starts with a clean slate.
     fn latest_note_meta(&self, ws_id: i64) -> Result<Option<(i64, DateTime<Utc>)>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, ts FROM suspend_note WHERE workstream_id=?1 ORDER BY ts DESC, id DESC LIMIT 1",
+                "SELECT id, ts FROM suspend_note WHERE workstream_id=?1
+                 AND ts > COALESCE((SELECT MAX(ts) FROM archive_event
+                                    WHERE workstream_id=?1 AND kind='archived'), '')
+                 ORDER BY ts DESC, id DESC LIMIT 1",
                 [ws_id],
                 |r| Ok((r.get::<_, i64>(0)?, parse_ts(&r.get::<_, String>(1)?))),
             )
@@ -689,6 +696,40 @@ mod tests {
         assert_eq!(b.status, Status::Running);
         let hist = s.history(None).unwrap();
         assert!(hist.iter().any(|e| e.kind == "reopened"));
+    }
+
+    #[test]
+    fn archive_removes_from_board_and_reopen_starts_clean() {
+        let mut s = store();
+        let t0 = Utc::now();
+        let ws = s.track(&candidate(), t0).unwrap();
+        s.insert_note(
+            ws.id,
+            20,
+            &[nb(Field::Next, "old next step"), nb(Field::InFlight, "old open loop")],
+            t0 + chrono::Duration::seconds(1),
+        )
+        .unwrap();
+        assert_eq!(s.detail(ws.id).unwrap().carry.len(), 1);
+
+        // Archiving removes the row from the board entirely.
+        s.archive(ws.id, t0 + chrono::Duration::seconds(2)).unwrap();
+        assert!(s.board().unwrap().is_empty());
+
+        // Reopening starts a clean life: no resume note, no carry, no hint —
+        // the old bullets live on only in the archive history.
+        let ws = s.track(&candidate(), t0 + chrono::Duration::seconds(3)).unwrap();
+        let d = s.detail(ws.id).unwrap();
+        assert!(d.note.is_none());
+        assert!(d.carry.is_empty());
+        assert_eq!(s.board().unwrap()[0].next_hint, None);
+        assert!(s.history(Some("old open loop")).unwrap().len() == 1);
+
+        // Notes written after the reopen behave normally again.
+        s.insert_note(ws.id, 5, &[nb(Field::Next, "fresh step")], t0 + chrono::Duration::seconds(4))
+            .unwrap();
+        let d = s.detail(ws.id).unwrap();
+        assert_eq!(d.note.as_ref().unwrap().field(Field::Next).next().unwrap().text, "fresh step");
     }
 
     #[test]

@@ -165,7 +165,8 @@ resumed and jump to the pane.
 - **Using the board as a dashboard to watch.** It's a router, not a monitor. Glance,
   take the top row, leave.
 - **Never archiving.** Dead workstreams inflate the board and dilute its priority
-  signal. `a` is cheap; tracking again reopens with full history.
+  signal. `a` is cheap: the row disappears, the notes stay searchable in the archive,
+  and tracking the same repo again reopens it with a clean slate.
 
 ## What to expect
 

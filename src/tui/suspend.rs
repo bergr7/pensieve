@@ -28,6 +28,10 @@ pub(crate) struct SuspendState {
     pub carry_ids: HashMap<String, i64>,
     pub error: Option<String>,
     pub vim: Vim,
+    /// Bullets as prefilled, to tell an untouched form from an unsaved draft.
+    pub initial: [Vec<String>; 3],
+    /// Esc on a modified form warns once; the second Esc discards.
+    pub confirm_discard: bool,
 }
 
 impl SuspendState {
@@ -68,6 +72,7 @@ impl SuspendState {
         ];
         let focus = 2; // NEXT carries the mechanism; start there
         editors[focus].set_focused(true);
+        let initial = [editors[0].bullets(), editors[1].bullets(), editors[2].bullets()];
 
         SuspendState {
             ws_id: detail.workstream.id,
@@ -79,6 +84,8 @@ impl SuspendState {
             carry_ids,
             error: None,
             vim: Vim::new(),
+            initial,
+            confirm_discard: false,
         }
     }
 
@@ -96,6 +103,11 @@ impl SuspendState {
 
     fn all_empty(&self) -> bool {
         self.editors.iter().all(|e| e.is_empty())
+    }
+
+    /// Has the human typed anything the note doesn't already hold?
+    fn modified(&self) -> bool {
+        (0..3).any(|i| self.editors[i].bullets() != self.initial[i])
     }
 
     fn bullets(&self) -> Vec<NewBullet> {
@@ -199,7 +211,7 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
                 ("tab", "field"),
                 ("enter", "bullet"),
                 ("esc", "normal"),
-                ("ctrl-s", "suspend"),
+                ("ctrl-s", "save & suspend"),
             ],
             Mode::Normal => &[
                 ("i", "insert"),
@@ -207,7 +219,7 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
                 ("o", "bullet"),
                 ("v", "select"),
                 ("m", "move"),
-                ("ctrl-s", "suspend"),
+                ("ctrl-s", "save & suspend"),
                 ("esc", "cancel"),
             ],
             Mode::Visual => &[("j/k", "extend"), ("d", "delete"), ("m", "move"), ("esc", "back")],
@@ -321,18 +333,30 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
 
     match key.code {
         KeyCode::Tab => {
+            st.confirm_discard = false;
             let next = (st.focus + 1) % 3;
             st.set_focus(next);
         }
         KeyCode::BackTab => {
+            st.confirm_discard = false;
             let prev = (st.focus + 2) % 3;
             st.set_focus(prev);
         }
         _ => {
             st.error = None;
             match vim::handle_key(&mut st.vim, &mut st.editors, &mut st.focus, key) {
-                vim::Outcome::Consumed => {}
+                vim::Outcome::Consumed => {
+                    st.confirm_discard = false;
+                }
                 vim::Outcome::CancelView => {
+                    // Anything typed is only persisted by ctrl-s — never let
+                    // one Esc silently eat a draft.
+                    if st.modified() && !st.confirm_discard {
+                        st.confirm_discard = true;
+                        st.error =
+                            Some("unsaved bullets — ctrl-s saves the note · esc again discards".into());
+                        return Ok(());
+                    }
                     // Backing out of an enforced popup is a skip; backing out
                     // of a voluntary suspend is just a cancel.
                     if app.standalone {

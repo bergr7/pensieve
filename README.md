@@ -82,6 +82,9 @@ Idempotent, additive (your existing hooks are untouched), reversible with
    The form opens in insert mode; `Esc` drops to a small vim grammar for surgery —
    `dd` delete bullet, `o` new bullet, `ciw`, and `v` select + `m` to move bullets across
    fields (wrote it in DONE, realized it belongs in IN FLIGHT).
+   **`Ctrl-S` is the only thing that persists the note** (and suspends the workstream);
+   backing out of a modified form warns once before discarding. To return to a saved
+   note, `Enter` the suspended row: the resume view *is* your note, and `e` amends it.
 3. **Work elsewhere.** The board sorts by who needs you: `⏺ awaiting your input` and
    `✕ failed` on top, suspended (oldest note first) next, running (spinner + gerund +
    elapsed) at the bottom. The daemon pushes changes; no polling terminals.
@@ -91,6 +94,10 @@ Idempotent, additive (your existing hooks are untouched), reversible with
    carry into your next suspend note automatically), done collapsed under `d`. `Enter`
    marks the workstream resumed and attaches the tmux pane; `e` amends the note; `a`
    archives the workstream.
+5. **Archive** — `a` removes the workstream from the board and draws a line under its
+   notes: everything stays searchable in the archive view (`A`), but tracking the same
+   repo again reopens the workstream with a clean slate — no stale NEXT, no carried
+   bullets from the previous life.
 
 ## Enforcement
 
@@ -169,7 +176,7 @@ metric all ship.
 ## Development
 
 ```sh
-cargo test                              # 56 unit tests
+cargo test                              # 57 unit tests
 cargo clippy --all-targets -- -D warnings
 ```
 
