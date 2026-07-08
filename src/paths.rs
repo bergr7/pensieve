@@ -9,6 +9,7 @@ pub struct Paths {
     pub db: PathBuf,
     pub sock: PathBuf,
     pub log: PathBuf,
+    pub config: PathBuf,
 }
 
 impl Paths {
@@ -27,6 +28,7 @@ impl Paths {
             db: dir.join("handoff.db"),
             sock: dir.join("handoffd.sock"),
             log: dir.join("handoffd.log"),
+            config: dir.join("config"),
             dir,
         })
     }

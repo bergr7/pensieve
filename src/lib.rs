@@ -1,6 +1,7 @@
 pub mod claude;
 pub mod client;
 pub mod collector;
+pub mod enforce;
 pub mod hooks;
 pub mod daemon;
 pub mod model;

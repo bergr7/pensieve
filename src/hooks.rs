@@ -25,21 +25,25 @@ pub fn forward(paths: &Paths) -> Result<()> {
         .read_to_string(&mut input)
         .ok();
     let Ok(event) = serde_json::from_str::<Value>(&input) else { return Ok(()) };
-    let Ok(stream) = std::os::unix::net::UnixStream::connect(&paths.sock) else {
-        return Ok(());
-    };
+    send_silent(paths, &crate::proto::Request::Hook { event });
+    Ok(())
+}
+
+/// Fire one request at the daemon and wait for its reply, swallowing every
+/// error. Used by the forwarders (`handoff hook`, `handoff focus-event`) —
+/// paths that must never block or fail whatever invoked them.
+pub fn send_silent(paths: &Paths, req: &crate::proto::Request) {
+    let Ok(stream) = std::os::unix::net::UnixStream::connect(&paths.sock) else { return };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let mut line =
-        serde_json::to_string(&json!({"id": 1, "req": {"type": "hook", "event": event}}))?;
+    let Ok(mut line) = serde_json::to_string(&json!({"id": 1, "req": req})) else { return };
     line.push('\n');
     let mut w = &stream;
     if w.write_all(line.as_bytes()).is_ok() {
-        // Wait for the reply so the daemon is done before Claude moves on.
+        // Wait for the reply so the daemon is done before the caller moves on.
         let mut reply = String::new();
         let _ = BufReader::new(&stream).read_line(&mut reply);
     }
-    Ok(())
 }
 
 /// The settings file hooks go into: `$CLAUDE_CONFIG_DIR/settings.json` or

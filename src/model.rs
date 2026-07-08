@@ -131,6 +131,14 @@ pub struct Workstream {
     pub created_at: DateTime<Utc>,
     pub status: Status,
     pub status_since: DateTime<Utc>,
+    /// Enforcement flag: the human switched away without writing a note.
+    /// Cleared by the next suspend note.
+    #[serde(default)]
+    pub needs_note: bool,
+    /// Set by mark_resumed; consumed when the first post-resume activity is
+    /// observed (the resumption-lag metric).
+    #[serde(default)]
+    pub resumed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +235,17 @@ pub struct Detail {
     pub carry: Vec<Bullet>,
 }
 
+/// Locally instrumented success metrics (SPEC §11), computed from the
+/// archive: suspend ritual duration, resumption lag, strict-mode skips.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Stats {
+    pub note_count: i64,
+    pub median_note_secs: Option<i64>,
+    pub resumption_count: i64,
+    pub median_resumption_secs: Option<i64>,
+    pub skip_count: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub ts: DateTime<Utc>,
@@ -321,6 +340,8 @@ mod tests {
             status,
             status_since: Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap()
                 + chrono::Duration::minutes(since_min),
+            needs_note: false,
+            resumed_at: None,
         }
     }
 

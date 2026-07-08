@@ -66,6 +66,14 @@ given even an 8-second warning before an interruption used it to prepare — and
 faster than people interrupted cold. Suspending is you giving yourself that
 preparation window deliberately.
 
+If you run inside tmux, you don't have to remember any of this: **strict mode**
+(the default) pops the suspend form over the switch whenever you leave a recently
+active workstream without a note. The spec's premise is that an avoidable ritual
+dies in the first deadline week — so the escape hatch (`Ctrl-Alt-S` on an empty
+form) works, but logs a `skipped` event you will see in your own archive. Prefer a
+gentler tool? Set `enforce = nag` in `~/.handoff/config` and you get an amber
+"no note" badge on the board instead.
+
 ### 2. Write NEXT as an instruction to your future self
 
 NEXT is the one mandatory field (`Ctrl-S` is rejected without it) because it is the
@@ -165,10 +173,13 @@ Honestly: the studies above are mostly lab tasks and short interruptions; the 10
 minute resumption figure is from field data on programmers, but nobody has measured
 this exact ritual on parallel *agent* workflows — you're the experiment. The
 mechanisms, though, are among the better-replicated in the literature (implementation
-intentions in particular), and every design decision in handoff maps to one. Suspend
-durations are stored per note, so `A` (archive view) will eventually tell you whether
-your ritual median is actually under a minute — and resumption-lag capture is on the
-M3 roadmap.
+intentions in particular), and every design decision in handoff maps to one. The good
+news: the tool measures itself. The archive view (`A`) header shows your **median note
+duration** (target: under a minute), your **median resumption lag** — the time from
+pressing resume to your first prompt back to the agent, captured via the Claude Code
+hooks — and your strict-mode skip count. If the ritual is working, the first number
+stays flat and the second trends down toward seconds instead of the 10–30 minutes
+Parnin & Rugaber measured in the wild. If the skip count is climbing, that's data too.
 
 ## Bibliography
 

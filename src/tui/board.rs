@@ -79,6 +79,10 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
                 Span::styled(format!("{:<8}", ws.agent_kind.label()), t.dim()),
                 Span::styled(truncate(&state, 70), state_style),
             ];
+            // Enforcement badge: switched away without writing a note.
+            if ws.needs_note && ws.status != Status::Suspended {
+                spans.push(Span::styled("  · no note", t.amber()));
+            }
             if selected {
                 spans = spans
                     .into_iter()
@@ -186,7 +190,11 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 crate::proto::Payload::History { entries } => entries,
                 _ => Vec::new(),
             };
-            app.view = View::Archive(super::archive::ArchiveState::new(entries));
+            let stats = match app.client.request(Request::Stats) {
+                Ok(crate::proto::Payload::Stats { stats }) => Some(stats),
+                _ => None,
+            };
+            app.view = View::Archive(super::archive::ArchiveState::new(entries, stats));
         }
         KeyCode::Char('r') => {
             app.refresh_board()?;

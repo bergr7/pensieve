@@ -15,11 +15,13 @@ pub(crate) struct ResumeState {
     pub detail: Detail,
     pub sel: usize,
     pub show_done: bool,
+    /// When the view opened — reading time feeds the resumption-lag metric.
+    pub opened: std::time::Instant,
 }
 
 impl ResumeState {
     pub fn new(detail: Detail) -> ResumeState {
-        ResumeState { detail, sel: 0, show_done: false }
+        ResumeState { detail, sel: 0, show_done: false, opened: std::time::Instant::now() }
     }
 
     fn in_flight(&self) -> Vec<&Bullet> {
@@ -254,7 +256,8 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Enter => {
             let target = st.detail.workstream.tmux_target.clone();
-            app.client.request(Request::MarkResumed { workstream_id: ws_id })?;
+            let view_secs = Some(st.opened.elapsed().as_secs() as i64);
+            app.client.request(Request::MarkResumed { workstream_id: ws_id, view_secs })?;
             let attach_result = target.as_deref().map(attach_pane);
             app.show_board()?;
             match attach_result {

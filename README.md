@@ -79,6 +79,9 @@ Idempotent, additive (your existing hooks are untouched), reversible with
      If bullet 1 doesn't start with an imperative verb or a conditional, it gets an amber
      nudge — signal, never a block.
    A live timer sits top-right: permission, not pressure. Median under a minute is the goal.
+   The form opens in insert mode; `Esc` drops to a small vim grammar for surgery —
+   `dd` delete bullet, `o` new bullet, `ciw`, and `v` select + `m` to move bullets across
+   fields (wrote it in DONE, realized it belongs in IN FLIGHT).
 3. **Work elsewhere.** The board sorts by who needs you: `⏺ awaiting your input` and
    `✕ failed` on top, suspended (oldest note first) next, running (spinner + gerund +
    elapsed) at the bottom. The daemon pushes changes; no polling terminals.
@@ -89,12 +92,40 @@ Idempotent, additive (your existing hooks are untouched), reversible with
    marks the workstream resumed and attaches the tmux pane; `e` amends the note; `a`
    archives the workstream.
 
+## Enforcement
+
+The ritual only works if it is unavoidable, so the daemon watches tmux focus. When you
+switch away from a workstream pane that had activity in the last few minutes without
+suspending, what happens is configured in `~/.handoff/config`:
+
+- `enforce = strict` (default) — the suspend ritual pops over the switch in a tmux popup.
+  Escape hatch: `Ctrl-Alt-S` on an empty form (or `Esc Esc`) skips — and logs a `skipped`
+  event you'll see in the archive. Friction preserved, honesty preserved.
+- `enforce = nag` — the switch goes through; the board row wears an amber "no note"
+  badge until a note is written.
+- `enforce = off` — no switch detection.
+
+Detection is tmux-scoped (`pane-focus-in` / `client-session-changed` hooks, installed
+and re-asserted by the daemon — nothing touches your tmux.conf). Outside tmux the
+ritual stays voluntary. Idle sessions never trigger: only a pane whose window saw
+activity within `activity_window_secs` (default 300) counts as abandoned.
+
+## Metrics
+
+Every success metric in the spec is instrumented locally and shows up in the archive
+view (`A`) header: median note duration, median **resumption lag** (resume → your first
+prompt to the agent, closed by the Claude Code `UserPromptSubmit` hook), and the
+strict-mode skip count. Per-event rows ("read the note for 9s before attaching",
+"first prompt 42s after resume") land in the history.
+
 ### Keys
 
 | View | Keys |
 |---|---|
 | board | `j/k` move · `Enter` open · `s` suspend · `n` new · `a` archive · `/` filter · `A` archive view · `r` refresh · `q` quit |
-| suspend | `Tab`/`Shift-Tab` field · `Enter` new bullet (on empty bullet: next field) · `Ctrl-S` save · `Esc` cancel |
+| suspend (insert) | `Tab`/`Shift-Tab` field · `Enter` new bullet (on empty bullet: next field) · `Esc` normal mode · `Ctrl-S` save |
+| suspend (normal) | `h j k l w b e 0 $ G` motions · `i a A I o O` insert · `dd` delete bullet · `x D C ciw cw dw` edits · `u`/`Ctrl-R` undo/redo · `v` visual · `m` + `d/f/n` move bullet to done/in flight/next · `Ctrl-S` save · `Esc` cancel |
+| suspend (visual) | `j/k` extend · `d` delete · `m` + `d/f/n` move selection · `Esc` back |
 | resume | `Enter` attach · `x` tick in-flight · `e` amend · `a` archive · `d` toggle done · `Esc` back |
 | archive | `/` search · `j/k` move · `Esc` back |
 
@@ -104,12 +135,12 @@ Everything lives in `~/.handoff/` (override with `HANDOFF_DIR`):
 
 - `handoff.db` — SQLite (WAL). Workstreams, snapshots, append-only suspend notes with
   atomic bullets (typed `done`/`in_flight`/`next`, `carried_from` lineage on carry-over),
-  archive events. Notes double as a per-workstream changelog and decision trace.
+  archive events (resume/skip/resumption-lag, with metadata). Notes double as a
+  per-workstream changelog and decision trace.
+- `config` — enforcement mode + activity window (written with commented defaults on
+  first daemon start).
 - `handoffd.sock` — the JSON-lines IPC socket.
 - `handoffd.log` — daemon output when auto-spawned by the TUI.
-
-Suspend duration is stored per note, so the "median ritual < 60 s" success metric is
-queryable straight from the archive.
 
 ## Daemon
 
@@ -127,18 +158,18 @@ index 197 so it doesn't drift pink.
 
 ## Status / roadmap
 
-This is **M1 (skeleton)** + **M2 (Claude Code native)**: usable end-to-end with Claude
-Code sessions (CLI and Desktop) via transcript tailing + hooks, and with any other agent
-that runs in a tmux pane via the generic collector.
+This is **M1 (skeleton)** + **M2 (Claude Code native)** + **M3 (ritual polish)**:
+usable end-to-end with Claude Code sessions (CLI and Desktop) via transcript tailing +
+hooks, and with any other agent in a tmux pane via the generic collector; strict-mode
+enforcement, the vim editing grammar with cross-field moves, and the resumption-lag
+metric all ship.
 
-- **M3** — enforcement (strict focus-switch interception), vim editing grammar,
-  cross-field bullet moves, resumption-lag metric.
 - **M4** — Codex adapter, archive export (markdown/JSON), packaging/Homebrew.
 
 ## Development
 
 ```sh
-cargo test                              # 37 unit tests
+cargo test                              # 56 unit tests
 cargo clippy --all-targets -- -D warnings
 ```
 
@@ -146,9 +177,10 @@ Module map: `model.rs` (domain types, board priority, nudge heuristics) · `stor
 (SQLite) · `collector.rs` (generic tmux/git collector + multi-collector dispatch) ·
 `claude.rs` (Claude Code native collector: transcript tailing, Desktop metadata, hook
 event mapping) · `hooks.rs` (`handoff hook` forwarder + settings.json install) ·
+`enforce.rs` (config, focus tracking, intercept decision, tmux hooks, popup) ·
 `daemon.rs` (socket server + poll loop) · `proto.rs` (JSON-lines protocol) · `client.rs`
 (sync TUI client, daemon auto-spawn) · `theme.rs` (Aiven tokens + 256 fallback) · `tui/`
-(board, suspend, resume, discover, archive, bullet editor).
+(board, suspend, resume, discover, archive, bullet editor, vim grammar).
 
 ## License
 

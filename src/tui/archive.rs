@@ -1,7 +1,7 @@
 //! Archive: searchable history of notes and lifecycle events.
 
-use super::{truncate, App, View};
-use crate::model::HistoryEntry;
+use super::{mmss, truncate, App, View};
+use crate::model::{HistoryEntry, Stats};
 use crate::proto::{Payload, Request};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -13,14 +13,37 @@ use ratatui::Frame;
 
 pub(crate) struct ArchiveState {
     pub entries: Vec<HistoryEntry>,
+    pub stats: Option<Stats>,
     pub sel: usize,
     pub filter: String,
     pub filtering: bool,
 }
 
 impl ArchiveState {
-    pub fn new(entries: Vec<HistoryEntry>) -> ArchiveState {
-        ArchiveState { entries, sel: 0, filter: String::new(), filtering: false }
+    pub fn new(entries: Vec<HistoryEntry>, stats: Option<Stats>) -> ArchiveState {
+        ArchiveState { entries, stats, sel: 0, filter: String::new(), filtering: false }
+    }
+}
+
+/// The locally instrumented success metrics (SPEC §11), one dim line.
+fn stats_line(stats: &Stats) -> Option<String> {
+    if stats.note_count == 0 && stats.skip_count == 0 {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if let Some(m) = stats.median_note_secs {
+        parts.push(format!("median note {}", mmss(m.max(0) as u64)));
+    }
+    if let Some(m) = stats.median_resumption_secs {
+        parts.push(format!("median resumption {}", mmss(m.max(0) as u64)));
+    }
+    if stats.skip_count > 0 {
+        parts.push(format!("{} skipped", stats.skip_count));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
     }
 }
 
@@ -44,6 +67,12 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
         ])),
         header,
     );
+    if let Some(line) = st.stats.as_ref().and_then(stats_line) {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(format!("{line} "), t.faint()))).right_aligned(),
+            header,
+        );
+    }
 
     if st.entries.is_empty() {
         f.render_widget(
@@ -63,7 +92,7 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
                 let selected = i == st.sel;
                 let kind_style = match e.kind.as_str() {
                     "suspended" => t.dim(),
-                    "resumed" => t.green(),
+                    "resumed" | "resumption" => t.green(),
                     _ => t.amber(),
                 };
                 let name = if e.branch.is_empty() {

@@ -5,7 +5,7 @@
 use crate::theme::Theme;
 use crossterm::event::KeyEvent;
 use ratatui::style::{Modifier, Style};
-use tui_textarea::TextArea;
+use tui_textarea::{CursorMove, TextArea};
 
 pub enum EditorEvent {
     Handled,
@@ -38,6 +38,7 @@ impl BulletEditor {
         ta.set_cursor_line_style(Style::default());
         ta.set_placeholder_text(placeholder);
         ta.set_placeholder_style(Style::default().fg(theme.text_faint));
+        ta.set_selection_style(Style::default().bg(theme.border));
         let mut ed = BulletEditor { ta };
         ed.set_focused(false);
         ed
@@ -71,6 +72,52 @@ impl BulletEditor {
 
     pub fn line_count(&self) -> usize {
         self.ta.lines().len()
+    }
+
+    pub fn cursor_row(&self) -> usize {
+        self.ta.cursor().0
+    }
+
+    /// Remove rows `start..=end` (vim `dd` / visual delete / cross-field
+    /// move) and return their bullet texts. One edit, so `u` undoes it whole.
+    pub fn take_lines(&mut self, start: usize, end: usize) -> Vec<String> {
+        let total = self.ta.lines().len();
+        let end = end.min(total.saturating_sub(1));
+        let start = start.min(end);
+        let texts: Vec<String> = self.ta.lines()[start..=end]
+            .iter()
+            .map(|l| strip_bullet(l))
+            .filter(|t| !t.is_empty())
+            .collect();
+        self.ta.cancel_selection();
+        self.ta.move_cursor(CursorMove::Jump(start as u16, 0));
+        self.ta.start_selection();
+        if end + 1 < total {
+            self.ta.move_cursor(CursorMove::Jump((end + 1) as u16, 0));
+        } else {
+            self.ta.move_cursor(CursorMove::Jump(end as u16, u16::MAX));
+        }
+        self.ta.cut();
+        texts
+    }
+
+    /// Append bullets at the bottom of the field (target side of a
+    /// cross-field move).
+    pub fn push_bullets(&mut self, texts: &[String]) {
+        self.ta.cancel_selection();
+        self.ta.move_cursor(CursorMove::Bottom);
+        self.ta.move_cursor(CursorMove::End);
+        for t in texts {
+            let doc_empty =
+                self.ta.lines().len() == 1 && self.ta.lines()[0].trim().is_empty();
+            if doc_empty {
+                self.ta.move_cursor(CursorMove::Head);
+                self.ta.delete_line_by_end();
+            } else {
+                self.ta.insert_newline();
+            }
+            self.ta.insert_str(format!("- {t}"));
+        }
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> EditorEvent {

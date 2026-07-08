@@ -111,6 +111,9 @@ pub struct HookTransition {
     pub session_id: String,
     pub status: Status,
     pub summary: Option<String>,
+    /// True for `UserPromptSubmit` — the human acted, which is the signal
+    /// that closes the resumption-lag clock.
+    pub prompt: bool,
 }
 
 /// Map a hook payload (delivered by `handoff hook` on the daemon socket) to
@@ -139,7 +142,7 @@ pub fn hook_transition(event: &Value) -> Option<HookTransition> {
         "SessionEnd" => (Status::AwaitingInput, Some("session ended".to_string())),
         _ => return None,
     };
-    Some(HookTransition { session_id, status, summary })
+    Some(HookTransition { session_id, status, summary, prompt: name == "UserPromptSubmit" })
 }
 
 /// Claude Code's project directory slug: every non-alphanumeric path char

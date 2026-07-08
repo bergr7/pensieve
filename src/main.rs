@@ -20,6 +20,26 @@ fn main() -> Result<()> {
             }
             "install-hooks" => return handoff::hooks::install(),
             "uninstall-hooks" => return handoff::hooks::uninstall(),
+            // Invoked by tmux focus hooks (installed by handoffd); forwards
+            // the focus change. Same discipline as `hook`: silent, exit 0.
+            "focus-event" => {
+                let pane = args.next().unwrap_or_default();
+                if let Ok(paths) = handoff::paths::Paths::new() {
+                    handoff::enforce::forward_focus(&paths, &pane);
+                }
+                return Ok(());
+            }
+            // Strict-mode interception: opened by the daemon in a tmux popup
+            // over whatever the human switched to.
+            "suspend-popup" => {
+                let Some(ws_id) = args.next().and_then(|s| s.parse::<i64>().ok()) else {
+                    eprintln!("usage: handoff suspend-popup <workstream-id>");
+                    std::process::exit(2);
+                };
+                let paths = handoff::paths::Paths::new()?;
+                let client = handoff::client::Client::connect_or_spawn(&paths)?;
+                return handoff::tui::run_popup(client, ws_id);
+            }
             other => {
                 eprintln!(
                     "unknown argument: {other}\n\

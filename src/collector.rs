@@ -18,7 +18,11 @@ const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "tcs
 /// Our own binaries never become workstreams.
 const SELF_BINS: &[&str] = &["handoff", "handoffd"];
 
-const SEP: char = '\u{1f}';
+/// Field separator for tmux -F output. tmux sanitizes control characters and
+/// non-ASCII in expanded formats to `_` (verified on tmux 3.7), so this must
+/// be printable ASCII — a sequence no sane session name or path contains. A
+/// pane that does contain it fails the field-count check and is skipped.
+const SEP: &str = "|;|";
 
 pub(crate) fn cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(bin).args(args).output().ok()?;
@@ -64,11 +68,14 @@ pub(crate) struct Pane {
     pub(crate) window_name: String,
     pub(crate) command: String,
     pub(crate) path: String,
+    /// Epoch seconds of the window's most recent activity (output or input);
+    /// the enforcement layer's "was this session recently active" proxy.
+    pub(crate) activity: Option<i64>,
 }
 
 pub(crate) fn list_panes() -> Vec<Pane> {
     let fmt = format!(
-        "#{{pane_id}}{SEP}#{{session_name}}{SEP}#{{window_index}}{SEP}#{{window_name}}{SEP}#{{pane_current_command}}{SEP}#{{pane_current_path}}"
+        "#{{pane_id}}{SEP}#{{session_name}}{SEP}#{{window_index}}{SEP}#{{window_name}}{SEP}#{{pane_current_command}}{SEP}#{{pane_current_path}}{SEP}#{{window_activity}}"
     );
     let Some(out) = cmd_stdout("tmux", &["list-panes", "-a", "-F", &fmt]) else {
         return Vec::new();
@@ -76,7 +83,7 @@ pub(crate) fn list_panes() -> Vec<Pane> {
     out.lines()
         .filter_map(|line| {
             let p: Vec<&str> = line.split(SEP).collect();
-            if p.len() != 6 {
+            if p.len() != 7 {
                 return None;
             }
             Some(Pane {
@@ -86,6 +93,7 @@ pub(crate) fn list_panes() -> Vec<Pane> {
                 window_name: p[3].to_string(),
                 command: p[4].to_string(),
                 path: p[5].to_string(),
+                activity: p[6].parse().ok(),
             })
         })
         .collect()

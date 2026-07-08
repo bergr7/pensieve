@@ -7,6 +7,7 @@ mod discover;
 mod editor;
 mod resume;
 mod suspend;
+mod vim;
 
 use crate::client::Client;
 use crate::model::{sort_board, BoardRow, Status};
@@ -22,6 +23,23 @@ use std::time::{Duration, Instant};
 pub fn run(client: Client) -> Result<()> {
     let mut terminal = ratatui::init();
     let result = App::new(client).and_then(|mut app| app.main_loop(&mut terminal));
+    ratatui::restore();
+    result
+}
+
+/// Strict-mode interception (`handoff suspend-popup <ws-id>`): the suspend
+/// ritual alone, inside a tmux popup. Saving or backing out closes the popup;
+/// backing out logs a `skipped` event.
+pub fn run_popup(client: Client, ws_id: i64) -> Result<()> {
+    let mut terminal = ratatui::init();
+    let result = App::new(client).and_then(|mut app| {
+        app.standalone = true;
+        app.open_suspend(ws_id, false)?;
+        if !matches!(app.view, View::Suspend(_)) {
+            anyhow::bail!("workstream {ws_id} not found");
+        }
+        app.main_loop(&mut terminal)
+    });
     ratatui::restore();
     result
 }
@@ -47,6 +65,8 @@ pub(crate) struct App {
     pub tick: u64,
     pub flash: Option<(String, bool, Instant)>, // message, is_error, when
     pub quit: bool,
+    /// Popup mode: one suspend form, then exit (strict-mode interception).
+    pub standalone: bool,
 }
 
 impl App {
@@ -62,6 +82,7 @@ impl App {
             tick: 0,
             flash: None,
             quit: false,
+            standalone: false,
         };
         app.refresh_board()?;
         Ok(app)

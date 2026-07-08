@@ -1,7 +1,8 @@
 //! The suspend ritual. Machine-observable state is auto-filled and read-only;
 //! the human writes only DONE / IN FLIGHT / NEXT. NEXT is the one hard gate.
 
-use super::editor::{BulletEditor, EditorEvent};
+use super::editor::BulletEditor;
+use super::vim::{self, Mode, Pending, Vim};
 use super::{mmss, truncate, App, View};
 use crate::model::{next_starts_well, Detail, Field, NewBullet, SnapData, Status};
 use crate::proto::Request;
@@ -26,6 +27,7 @@ pub(crate) struct SuspendState {
     pub started: Instant,
     pub carry_ids: HashMap<String, i64>,
     pub error: Option<String>,
+    pub vim: Vim,
 }
 
 impl SuspendState {
@@ -76,13 +78,24 @@ impl SuspendState {
             started: Instant::now(),
             carry_ids,
             error: None,
+            vim: Vim::new(),
         }
     }
 
     fn set_focus(&mut self, idx: usize) {
+        // A field switch always drops back out of visual mode.
+        if self.vim.mode == Mode::Visual {
+            self.editors[self.focus].ta.cancel_selection();
+            self.vim.mode = Mode::Normal;
+        }
+        self.vim.pending = Pending::None;
         self.editors[self.focus].set_focused(false);
         self.focus = idx;
         self.editors[self.focus].set_focused(true);
+    }
+
+    fn all_empty(&self) -> bool {
+        self.editors.iter().all(|e| e.is_empty())
     }
 
     fn bullets(&self) -> Vec<NewBullet> {
@@ -178,18 +191,47 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
     f.render_widget(Paragraph::new(nudge_line), nudge);
 
     let field_name = ["done", "in flight", "next"][st.focus];
-    let left_hints = Line::from(vec![
-        Span::styled(" tab", t.dim()),
-        Span::styled(" field", t.faint()),
-        Span::styled(" · enter", t.dim()),
-        Span::styled(" bullet", t.faint()),
-        Span::styled(" · ctrl-s", t.dim()),
-        Span::styled(" suspend", t.faint()),
-        Span::styled(" · esc", t.dim()),
-        Span::styled(" cancel", t.faint()),
-    ]);
-    f.render_widget(Paragraph::new(left_hints), hints);
-    let right = Line::from(Span::styled(format!("insert · {field_name} "), t.faint())).right_aligned();
+    let pairs: &[(&str, &str)] = if st.vim.pending == Pending::Move {
+        &[("d", "→ done"), ("f", "→ in flight"), ("n", "→ next"), ("esc", "keep")]
+    } else {
+        match st.vim.mode {
+            Mode::Insert => &[
+                ("tab", "field"),
+                ("enter", "bullet"),
+                ("esc", "normal"),
+                ("ctrl-s", "suspend"),
+            ],
+            Mode::Normal => &[
+                ("i", "insert"),
+                ("dd", "delete"),
+                ("o", "bullet"),
+                ("v", "select"),
+                ("m", "move"),
+                ("ctrl-s", "suspend"),
+                ("esc", "cancel"),
+            ],
+            Mode::Visual => &[("j/k", "extend"), ("d", "delete"), ("m", "move"), ("esc", "back")],
+        }
+    };
+    let mut left_hints = vec![Span::raw(" ")];
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        if i > 0 {
+            left_hints.push(Span::styled(" · ", t.faint()));
+        }
+        left_hints.push(Span::styled((*k).to_string(), t.dim()));
+        left_hints.push(Span::styled(format!(" {v}"), t.faint()));
+    }
+    f.render_widget(Paragraph::new(Line::from(left_hints)), hints);
+    // The mode marker: red only when out of the default typing mode.
+    let mode_style = match st.vim.mode {
+        Mode::Insert => t.faint(),
+        Mode::Normal | Mode::Visual => t.accent(),
+    };
+    let right = Line::from(vec![
+        Span::styled(st.vim.label().to_string(), mode_style),
+        Span::styled(format!(" · {field_name} "), t.faint()),
+    ])
+    .right_aligned();
     f.render_widget(Paragraph::new(right), hints);
 }
 
@@ -248,6 +290,13 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
         || (key.code == KeyCode::Char('\u{13}')); // some terminals deliver ^S as the raw control char
 
     if is_save {
+        // Strict-mode escape hatch (SPEC §7): ctrl-s with a held modifier on
+        // an empty form skips the ritual — logged, never hidden.
+        if key.modifiers.contains(KeyModifiers::ALT) && st.all_empty() {
+            let ws_id = st.ws_id;
+            let _ = app.client.request(Request::Skip { workstream_id: ws_id });
+            return leave(app, Some("skipped without a note — logged"));
+        }
         if st.editors[2].is_empty() {
             st.error = Some("NEXT is required — write the very first step, then ctrl-s".into());
             st.set_focus(2);
@@ -259,8 +308,7 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
         match app.client.request(Request::Suspend { workstream_id: ws_id, duration_secs, bullets }) {
             Ok(_) => {
                 let took = mmss(duration_secs as u64);
-                app.show_board()?;
-                app.flash(format!("suspended · note took {took}"), false);
+                return leave(app, Some(&format!("suspended · note took {took}")));
             }
             Err(e) => {
                 if let View::Suspend(st) = &mut app.view {
@@ -272,9 +320,6 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
     }
 
     match key.code {
-        KeyCode::Esc => {
-            app.show_board()?;
-        }
         KeyCode::Tab => {
             let next = (st.focus + 1) % 3;
             st.set_focus(next);
@@ -285,11 +330,32 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         _ => {
             st.error = None;
-            if let EditorEvent::ExitField = st.editors[st.focus].on_key(key) {
-                let next = (st.focus + 1) % 3;
-                st.set_focus(next);
+            match vim::handle_key(&mut st.vim, &mut st.editors, &mut st.focus, key) {
+                vim::Outcome::Consumed => {}
+                vim::Outcome::CancelView => {
+                    // Backing out of an enforced popup is a skip; backing out
+                    // of a voluntary suspend is just a cancel.
+                    if app.standalone {
+                        let ws_id = st.ws_id;
+                        let _ = app.client.request(Request::Skip { workstream_id: ws_id });
+                    }
+                    return leave(app, None);
+                }
             }
         }
+    }
+    Ok(())
+}
+
+/// Close the suspend view: quit in popup mode, back to the board otherwise.
+fn leave(app: &mut App, flash: Option<&str>) -> Result<()> {
+    if app.standalone {
+        app.quit = true;
+        return Ok(());
+    }
+    app.show_board()?;
+    if let Some(msg) = flash {
+        app.flash(msg.to_string(), false);
     }
     Ok(())
 }

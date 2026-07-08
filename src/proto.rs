@@ -4,7 +4,7 @@
 //! per line — either a reply correlated by id, or an unsolicited `changed`
 //! event telling the client to refetch.
 
-use crate::model::{BoardRow, Candidate, Detail, HistoryEntry, NewBullet};
+use crate::model::{BoardRow, Candidate, Detail, HistoryEntry, NewBullet, Stats};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,12 +21,22 @@ pub enum Request {
     Track { candidate: Candidate },
     Detail { workstream_id: i64 },
     Suspend { workstream_id: i64, duration_secs: i64, bullets: Vec<NewBullet> },
-    MarkResumed { workstream_id: i64 },
+    MarkResumed {
+        workstream_id: i64,
+        /// How long the resume view was read before attaching.
+        #[serde(default)]
+        view_secs: Option<i64>,
+    },
     Archive { workstream_id: i64 },
     ResolveBullet { bullet_id: i64, resolved: bool },
     History { filter: Option<String> },
+    Stats,
     /// A Claude Code hook payload forwarded verbatim by `handoff hook`.
     Hook { event: serde_json::Value },
+    /// A tmux focus change forwarded by `handoff focus-event` (enforcement).
+    Focus { pane: String },
+    /// Strict-mode escape hatch: the human left without a note, explicitly.
+    Skip { workstream_id: i64 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +46,7 @@ pub enum Payload {
     Candidates { candidates: Vec<Candidate> },
     Detail { detail: Box<Detail> },
     History { entries: Vec<HistoryEntry> },
+    Stats { stats: Stats },
     Unit,
 }
 

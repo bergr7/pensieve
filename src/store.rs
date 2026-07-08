@@ -3,7 +3,7 @@
 
 use crate::model::{
     AgentKind, BoardRow, Bullet, Candidate, Detail, Field, FilesChanged, HistoryEntry, NewBullet,
-    Note, SnapData, Snapshot, Status, Workstream,
+    Note, SnapData, Snapshot, Stats, Status, Workstream,
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -18,9 +18,12 @@ CREATE TABLE IF NOT EXISTS workstream (
     branch        TEXT NOT NULL,
     agent_kind    TEXT NOT NULL,
     tmux_target   TEXT,
+    session_id    TEXT,
     created_at    TEXT NOT NULL,
     status        TEXT NOT NULL,
-    status_since  TEXT NOT NULL
+    status_since  TEXT NOT NULL,
+    needs_note    INTEGER NOT NULL DEFAULT 0,
+    resumed_at    TEXT
 );
 CREATE TABLE IF NOT EXISTS agent_snapshot (
     id                 INTEGER PRIMARY KEY,
@@ -52,7 +55,8 @@ CREATE TABLE IF NOT EXISTS archive_event (
     id             INTEGER PRIMARY KEY,
     workstream_id  INTEGER NOT NULL REFERENCES workstream(id),
     ts             TEXT NOT NULL,
-    kind           TEXT NOT NULL
+    kind           TEXT NOT NULL,
+    meta           TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_snapshot_ws ON agent_snapshot(workstream_id, ts);
 CREATE INDEX IF NOT EXISTS idx_note_ws ON suspend_note(workstream_id, ts);
@@ -61,12 +65,25 @@ CREATE INDEX IF NOT EXISTS idx_bullet_note ON bullet(note_id, field, ord);
 
 /// Idempotent column additions for databases created by older versions.
 fn migrate(conn: &Connection) -> Result<()> {
-    let mut stmt = conn.prepare("PRAGMA table_info(workstream)")?;
-    let cols: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<_>>()?;
-    if !cols.iter().any(|c| c == "session_id") {
-        conn.execute_batch("ALTER TABLE workstream ADD COLUMN session_id TEXT;")?;
+    let cols = |table: &str| -> Result<Vec<String>> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let cols = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(cols)
+    };
+    let ws = cols("workstream")?;
+    for (col, ddl) in [
+        ("session_id", "ALTER TABLE workstream ADD COLUMN session_id TEXT;"),
+        ("needs_note", "ALTER TABLE workstream ADD COLUMN needs_note INTEGER NOT NULL DEFAULT 0;"),
+        ("resumed_at", "ALTER TABLE workstream ADD COLUMN resumed_at TEXT;"),
+    ] {
+        if !ws.iter().any(|c| c == col) {
+            conn.execute_batch(ddl)?;
+        }
+    }
+    if !cols("archive_event")?.iter().any(|c| c == "meta") {
+        conn.execute_batch("ALTER TABLE archive_event ADD COLUMN meta TEXT;")?;
     }
     Ok(())
 }
@@ -97,6 +114,8 @@ fn row_workstream(r: &Row) -> rusqlite::Result<Workstream> {
         created_at: parse_ts(&r.get::<_, String>("created_at")?),
         status: Status::parse(&r.get::<_, String>("status")?),
         status_since: parse_ts(&r.get::<_, String>("status_since")?),
+        needs_note: r.get::<_, i64>("needs_note")? != 0,
+        resumed_at: r.get::<_, Option<String>>("resumed_at")?.map(|s| parse_ts(&s)),
     })
 }
 
@@ -189,7 +208,7 @@ impl Store {
                         session_id=COALESCE(?3, session_id), agent_kind=?4 WHERE id=?5",
                 params![ts(now), c.tmux_target, c.session_id, c.agent_kind.as_str(), id],
             )?;
-            self.add_event(id, "reopened", now)?;
+            self.add_event(id, "reopened", None, now)?;
             return self.workstream(id);
         }
 
@@ -210,6 +229,20 @@ impl Store {
                 "SELECT * FROM workstream WHERE session_id = ?1 AND status != 'archived'
                  ORDER BY id DESC LIMIT 1",
                 [session_id],
+                row_workstream,
+            )
+            .optional()?)
+    }
+
+    /// Look up the non-archived workstream bound to a tmux pane (used to
+    /// route focus-switch events for enforcement).
+    pub fn workstream_by_pane(&self, tmux_target: &str) -> Result<Option<Workstream>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM workstream WHERE tmux_target = ?1 AND status != 'archived'
+                 ORDER BY id DESC LIMIT 1",
+                [tmux_target],
                 row_workstream,
             )
             .optional()?)
@@ -315,7 +348,8 @@ impl Store {
             *ord += 1;
         }
         tx.execute(
-            "UPDATE workstream SET status='suspended', status_since=?1 WHERE id=?2",
+            "UPDATE workstream SET status='suspended', status_since=?1,
+                    needs_note=0, resumed_at=NULL WHERE id=?2",
             params![ts(now), ws_id],
         )?;
         tx.commit()?;
@@ -330,27 +364,67 @@ impl Store {
         Ok(())
     }
 
-    fn add_event(&self, ws_id: i64, kind: &str, now: DateTime<Utc>) -> Result<()> {
+    fn add_event(&self, ws_id: i64, kind: &str, meta: Option<String>, now: DateTime<Utc>) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO archive_event (workstream_id, ts, kind) VALUES (?1, ?2, ?3)",
-            params![ws_id, ts(now), kind],
+            "INSERT INTO archive_event (workstream_id, ts, kind, meta) VALUES (?1, ?2, ?3, ?4)",
+            params![ws_id, ts(now), kind, meta],
         )?;
         Ok(())
     }
 
-    pub fn mark_resumed(&mut self, ws_id: i64, now: DateTime<Utc>) -> Result<()> {
-        self.add_event(ws_id, "resumed", now)?;
+    /// Resume: back to running, and arm the resumption-lag clock — the next
+    /// observed activity (first prompt after resume) closes it.
+    /// `view_secs` is how long the resume view was read before attaching.
+    pub fn mark_resumed(&mut self, ws_id: i64, view_secs: Option<i64>, now: DateTime<Utc>) -> Result<()> {
+        self.add_event(ws_id, "resumed", view_secs.map(|v| v.to_string()), now)?;
         self.conn.execute(
-            "UPDATE workstream SET status='running', status_since=?1 WHERE id=?2",
+            "UPDATE workstream SET status='running', status_since=?1, resumed_at=?1 WHERE id=?2",
             params![ts(now), ws_id],
         )?;
         Ok(())
     }
 
+    /// First activity after a resume: record the resumption lag (SPEC §11)
+    /// and disarm the clock. Lags past 4h are stale switches, not resumes.
+    pub fn observe_activity(&mut self, ws_id: i64, now: DateTime<Utc>) -> Result<Option<i64>> {
+        let resumed_at: Option<String> = self
+            .conn
+            .query_row("SELECT resumed_at FROM workstream WHERE id=?1", [ws_id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        let Some(resumed_at) = resumed_at else { return Ok(None) };
+        self.conn
+            .execute("UPDATE workstream SET resumed_at=NULL WHERE id=?1", [ws_id])?;
+        let lag = (now - parse_ts(&resumed_at)).num_seconds();
+        if !(0..=4 * 3600).contains(&lag) {
+            return Ok(None);
+        }
+        self.add_event(ws_id, "resumption", Some(lag.to_string()), now)?;
+        Ok(Some(lag))
+    }
+
+    /// Enforcement badge: the human switched focus away without a note.
+    /// Returns true only on the transition (idempotent otherwise).
+    pub fn set_needs_note(&mut self, ws_id: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE workstream SET needs_note=1 WHERE id=?1 AND needs_note=0
+             AND status NOT IN ('suspended', 'archived')",
+            [ws_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Strict-mode escape hatch: the switch happened, no note was written,
+    /// and the human said so explicitly. Logged, never hidden (SPEC §7).
+    pub fn skip(&mut self, ws_id: i64, now: DateTime<Utc>) -> Result<()> {
+        self.add_event(ws_id, "skipped", None, now)
+    }
+
     pub fn archive(&mut self, ws_id: i64, now: DateTime<Utc>) -> Result<()> {
-        self.add_event(ws_id, "archived", now)?;
+        self.add_event(ws_id, "archived", None, now)?;
         self.conn.execute(
-            "UPDATE workstream SET status='archived', status_since=?1 WHERE id=?2",
+            "UPDATE workstream SET status='archived', status_since=?1,
+                    needs_note=0, resumed_at=NULL WHERE id=?2",
             params![ts(now), ws_id],
         )?;
         Ok(())
@@ -486,16 +560,18 @@ impl Store {
         }
 
         let mut stmt = self.conn.prepare(
-            "SELECT e.ts, w.name, w.branch, e.kind FROM archive_event e
+            "SELECT e.ts, w.name, w.branch, e.kind, e.meta FROM archive_event e
              JOIN workstream w ON w.id = e.workstream_id ORDER BY e.ts DESC LIMIT 500",
         )?;
         let events = stmt.query_map([], |r| {
+            let kind: String = r.get(3)?;
+            let meta: Option<String> = r.get(4)?;
             Ok(HistoryEntry {
                 ts: parse_ts(&r.get::<_, String>(0)?),
                 workstream: r.get(1)?,
                 branch: r.get(2)?,
-                kind: r.get(3)?,
-                text: String::new(),
+                text: event_text(&kind, meta.as_deref()),
+                kind,
             })
         })?;
         for e in events {
@@ -514,6 +590,52 @@ impl Store {
         }
         entries.truncate(500);
         Ok(entries)
+    }
+
+    /// The locally instrumented success metrics: median ritual duration,
+    /// median resumption lag, skip count (SPEC §11).
+    pub fn stats(&self) -> Result<Stats> {
+        let mut stmt = self.conn.prepare("SELECT duration_secs FROM suspend_note")?;
+        let durations: Vec<i64> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT meta FROM archive_event WHERE kind='resumption' AND meta IS NOT NULL")?;
+        let lags: Vec<i64> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .filter_map(|m| m.ok().and_then(|s| s.parse().ok()))
+            .collect();
+        let skip_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM archive_event WHERE kind='skipped'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(Stats {
+            note_count: durations.len() as i64,
+            median_note_secs: median(durations),
+            resumption_count: lags.len() as i64,
+            median_resumption_secs: median(lags),
+            skip_count,
+        })
+    }
+}
+
+fn median(mut v: Vec<i64>) -> Option<i64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_unstable();
+    Some(v[(v.len() - 1) / 2])
+}
+
+/// Human-readable line for a lifecycle event in the archive.
+fn event_text(kind: &str, meta: Option<&str>) -> String {
+    match (kind, meta) {
+        ("resumed", Some(v)) => format!("read the note for {v}s before attaching"),
+        ("resumption", Some(v)) => format!("first prompt {v}s after resume"),
+        ("skipped", _) => "switched away without a note".into(),
+        _ => String::new(),
     }
 }
 
@@ -611,14 +733,24 @@ mod tests {
                 branch TEXT NOT NULL, agent_kind TEXT NOT NULL, tmux_target TEXT,
                 created_at TEXT NOT NULL, status TEXT NOT NULL, status_since TEXT NOT NULL);
              INSERT INTO workstream VALUES (1,'old','/tmp/old','main','generic','%9',
-                '2026-07-01T00:00:00Z','running','2026-07-01T00:00:00Z');",
+                '2026-07-01T00:00:00Z','running','2026-07-01T00:00:00Z');
+             CREATE TABLE archive_event (
+                id INTEGER PRIMARY KEY, workstream_id INTEGER NOT NULL,
+                ts TEXT NOT NULL, kind TEXT NOT NULL);
+             INSERT INTO archive_event VALUES (1, 1, '2026-07-01T00:00:00Z', 'resumed');",
         )
         .unwrap();
         drop(conn);
-        let s = Store::open(&path).unwrap();
+        let mut s = Store::open(&path).unwrap();
         let ws = s.workstream(1).unwrap();
         assert_eq!(ws.name, "old");
         assert_eq!(ws.session_id, None);
+        assert!(!ws.needs_note);
+        assert!(ws.resumed_at.is_none());
+        // The pre-meta event reads back, and new meta-bearing writes land.
+        assert_eq!(s.history(Some("resumed")).unwrap().len(), 1);
+        s.skip(1, Utc::now()).unwrap();
+        assert_eq!(s.stats().unwrap().skip_count, 1);
     }
 
     #[test]
@@ -749,10 +881,117 @@ mod tests {
         assert!(!s.apply_status(&ws, Status::Running, now).unwrap());
         assert_eq!(s.workstream(ws.id).unwrap().status, Status::Suspended);
 
-        s.mark_resumed(ws.id, now).unwrap();
+        s.mark_resumed(ws.id, None, now).unwrap();
         let ws = s.workstream(ws.id).unwrap();
         assert!(s.apply_status(&ws, Status::AwaitingInput, now).unwrap());
         assert_eq!(s.workstream(ws.id).unwrap().status, Status::AwaitingInput);
+    }
+
+    #[test]
+    fn resumption_lag_is_recorded_once() {
+        let mut s = store();
+        let t0 = Utc::now();
+        let ws = s.track(&candidate(), t0).unwrap();
+        s.insert_note(ws.id, 5, &[nb(Field::Next, "run tests")], t0).unwrap();
+
+        // Nothing armed yet: activity without a resume records nothing.
+        assert_eq!(s.observe_activity(ws.id, t0).unwrap(), None);
+
+        s.mark_resumed(ws.id, Some(12), t0).unwrap();
+        assert!(s.workstream(ws.id).unwrap().resumed_at.is_some());
+
+        // First activity after the resume closes the clock…
+        let lag = s
+            .observe_activity(ws.id, t0 + chrono::Duration::seconds(42))
+            .unwrap();
+        assert_eq!(lag, Some(42));
+        assert!(s.workstream(ws.id).unwrap().resumed_at.is_none());
+        // …and only once.
+        assert_eq!(
+            s.observe_activity(ws.id, t0 + chrono::Duration::seconds(60)).unwrap(),
+            None
+        );
+
+        let hist = s.history(None).unwrap();
+        assert!(hist.iter().any(|e| e.kind == "resumption" && e.text.contains("42s")));
+        assert!(hist.iter().any(|e| e.kind == "resumed" && e.text.contains("12s")));
+
+        // A stale clock (way past any plausible resume) is dropped silently.
+        s.mark_resumed(ws.id, None, t0).unwrap();
+        assert_eq!(s.observe_activity(ws.id, t0 + chrono::Duration::hours(5)).unwrap(), None);
+        assert!(s.workstream(ws.id).unwrap().resumed_at.is_none());
+    }
+
+    #[test]
+    fn needs_note_lifecycle() {
+        let mut s = store();
+        let now = Utc::now();
+        let ws = s.track(&candidate(), now).unwrap();
+        assert!(!ws.needs_note);
+
+        // Badge on the transition, idempotent afterwards.
+        assert!(s.set_needs_note(ws.id).unwrap());
+        assert!(!s.set_needs_note(ws.id).unwrap());
+        assert!(s.workstream(ws.id).unwrap().needs_note);
+
+        // Writing the note clears it.
+        s.insert_note(ws.id, 5, &[nb(Field::Next, "run tests")], now).unwrap();
+        assert!(!s.workstream(ws.id).unwrap().needs_note);
+
+        // A suspended workstream never gets badged (the note was written).
+        assert!(!s.set_needs_note(ws.id).unwrap());
+    }
+
+    #[test]
+    fn skips_are_logged_and_counted() {
+        let mut s = store();
+        let now = Utc::now();
+        let ws = s.track(&candidate(), now).unwrap();
+        s.skip(ws.id, now).unwrap();
+        s.skip(ws.id, now).unwrap();
+        assert_eq!(s.stats().unwrap().skip_count, 2);
+        assert!(s
+            .history(None)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "skipped" && e.text.contains("without a note")));
+        // Skips don't fake a suspend: status is untouched.
+        assert_eq!(s.workstream(ws.id).unwrap().status, Status::Running);
+    }
+
+    #[test]
+    fn stats_medians() {
+        let mut s = store();
+        let t0 = Utc::now();
+        let ws = s.track(&candidate(), t0).unwrap();
+        assert_eq!(s.stats().unwrap().median_note_secs, None);
+
+        for (i, secs) in [30i64, 50, 10].iter().enumerate() {
+            s.insert_note(
+                ws.id,
+                *secs,
+                &[nb(Field::Next, "step")],
+                t0 + chrono::Duration::minutes(i as i64),
+            )
+            .unwrap();
+        }
+        s.mark_resumed(ws.id, Some(3), t0).unwrap();
+        s.observe_activity(ws.id, t0 + chrono::Duration::seconds(20)).unwrap();
+
+        let stats = s.stats().unwrap();
+        assert_eq!(stats.note_count, 3);
+        assert_eq!(stats.median_note_secs, Some(30));
+        assert_eq!(stats.resumption_count, 1);
+        assert_eq!(stats.median_resumption_secs, Some(20));
+        assert_eq!(stats.skip_count, 0);
+    }
+
+    #[test]
+    fn median_picks_middle() {
+        assert_eq!(median(vec![]), None);
+        assert_eq!(median(vec![7]), Some(7));
+        assert_eq!(median(vec![50, 10, 30]), Some(30));
+        assert_eq!(median(vec![10, 20, 30, 40]), Some(20)); // lower middle
     }
 
     #[test]
