@@ -11,7 +11,8 @@ handoff makes that a sub-60-second ritual. The machine auto-captures everything 
 observe (agent status, current command, git diff, last output); you write only what it
 cannot know — **what's in flight in your head** and **the very first step on return**.
 
-Full rationale and design in [SPEC.md](SPEC.md).
+Full rationale and design in [SPEC.md](SPEC.md). How to actually use it — and the
+research behind each practice — in [TUTORIAL.md](TUTORIAL.md).
 
 ## How it works
 
