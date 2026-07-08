@@ -1,8 +1,12 @@
-//! Resume view: the human's own note first (retrieval cue), raw delta after.
+//! The workstream view: every board row opens here, read-only — the human's
+//! own note first (retrieval cue), raw delta after. Nothing mutates until a
+//! key says so: `s` starts a new note, `e` amends the last one, `Enter`
+//! resumes (when suspended) or just jumps to the pane. For a suspended
+//! workstream this is the resume ritual of the spec.
 
 use super::{ago, mmss, truncate, App, View};
 use crate::model::{Bullet, Detail, Field, Status};
-use crate::proto::Request;
+use crate::proto::{Payload, Request};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout};
@@ -30,6 +34,10 @@ impl ResumeState {
             .as_ref()
             .map(|n| n.field(Field::InFlight).collect())
             .unwrap_or_default()
+    }
+
+    fn suspended(&self) -> bool {
+        self.detail.workstream.status == Status::Suspended
     }
 }
 
@@ -70,20 +78,25 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
     } else {
         format!("{} · {}", ws.name, ws.branch)
     };
+    // A suspended workstream opens as the resume ritual; anything else is a
+    // read-only look at where things stand.
+    let mode_word = if st.suspended() { " resume" } else { " view" };
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" resume", t.accent()),
+            Span::styled(mode_word, t.accent()),
             Span::styled(format!(" · {title}"), Style::default().fg(t.text)),
         ])),
         header,
     );
-    if let Some(n) = note {
-        let meta = format!("suspended {} ago · note took {} ", ago(n.ts), mmss(n.duration_secs.max(0) as u64));
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(meta, t.dim()))).right_aligned(),
-            header,
-        );
-    }
+    let meta = match note {
+        Some(n) => format!(
+            "note {} ago · took {} ",
+            ago(n.ts),
+            mmss(n.duration_secs.max(0) as u64)
+        ),
+        None => format!("{} · {} ", ws.status.as_str().replace('_', " "), ago(ws.status_since)),
+    };
+    f.render_widget(Paragraph::new(Line::from(Span::styled(meta, t.dim()))).right_aligned(), header);
 
     // 1. The single call to action, rendered large.
     f.render_widget(Paragraph::new(Line::from(Span::styled(" next", t.accent()))), next_label);
@@ -96,6 +109,10 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
                 Style::default().fg(t.text).add_modifier(Modifier::BOLD),
             ),
         ])),
+        None if note.is_none() => next_lines.push(Line::from(Span::styled(
+            "   no note yet — s writes the first one",
+            t.dim(),
+        ))),
         None => next_lines.push(Line::from(Span::styled("   (no next bullet)", t.dim()))),
     }
     for b in next.iter().skip(1) {
@@ -106,12 +123,13 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
     }
     f.render_widget(Paragraph::new(next_lines), next_area);
 
-    // 2. Delta since suspend.
+    // 2. Delta since suspend (or plain live state when nothing is suspended).
+    let delta_title = if st.suspended() { " since you left " } else { " agent state " };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(t.border))
-        .title(Span::styled(" since you left ", t.dim()));
+        .title(Span::styled(delta_title, t.dim()));
     let inner = block.inner(delta_area);
     f.render_widget(block, delta_area);
     f.render_widget(Paragraph::new(delta_lines(st, &t)), inner);
@@ -167,18 +185,33 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
         f.render_widget(Paragraph::new(lines), done_area);
     }
 
-    let mut spans = vec![
-        Span::styled(" enter", t.dim()),
-        Span::styled(" attach", t.faint()),
-        Span::styled(" · x", t.dim()),
-        Span::styled(" tick", t.faint()),
-        Span::styled(" · e", t.dim()),
-        Span::styled(" amend", t.faint()),
-        Span::styled(" · a", t.dim()),
-        Span::styled(" archive", t.faint()),
-        Span::styled(" · esc", t.dim()),
-        Span::styled(" back", t.faint()),
-    ];
+    let pairs: &[(&str, &str)] = if st.suspended() {
+        &[
+            ("enter", "resume & attach"),
+            ("s", "new note"),
+            ("e", "amend"),
+            ("x", "tick"),
+            ("a", "archive"),
+            ("esc", "back"),
+        ]
+    } else {
+        &[
+            ("s", "new note"),
+            ("e", "amend"),
+            ("enter", "jump to pane"),
+            ("x", "tick"),
+            ("a", "archive"),
+            ("esc", "back"),
+        ]
+    };
+    let mut spans = vec![Span::raw(" ")];
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(" · ", t.faint()));
+        }
+        spans.push(Span::styled((*k).to_string(), t.dim()));
+        spans.push(Span::styled(format!(" {v}"), t.faint()));
+    }
     if let Some((msg, err)) = app.flash_line() {
         spans.push(Span::styled(
             format!("   {msg}"),
@@ -246,24 +279,57 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 }
             }
         }
-        KeyCode::Char('e') => {
+        KeyCode::Char('s') => {
+            // A fresh note: DONE/NEXT start empty, unresolved IN FLIGHT carries.
+            app.open_suspend(ws_id, false)?;
+        }
+        KeyCode::Char('e') if st.detail.note.is_some() => {
             app.open_suspend(ws_id, true)?;
+        }
+        KeyCode::Char('A') => {
+            // This workstream's full record, read-only, straight from the
+            // archive: every note and event, search prefilled.
+            let name = st.detail.workstream.name.clone();
+            let entries =
+                match app.client.request(Request::History { filter: Some(name.clone()) })? {
+                    Payload::History { entries } => entries,
+                    _ => Vec::new(),
+                };
+            let stats = match app.client.request(Request::Stats) {
+                Ok(Payload::Stats { stats }) => Some(stats),
+                _ => None,
+            };
+            let mut archive = super::archive::ArchiveState::new(entries, stats);
+            archive.filter = name;
+            app.view = View::Archive(archive);
         }
         KeyCode::Char('a') => {
             app.client.request(Request::Archive { workstream_id: ws_id })?;
             app.show_board()?;
-            app.flash("archived — tracking the pane again reopens it", false);
+            app.flash("archived — tracking the repo again starts a clean slate", false);
         }
         KeyCode::Enter => {
             let target = st.detail.workstream.tmux_target.clone();
-            let view_secs = Some(st.opened.elapsed().as_secs() as i64);
-            app.client.request(Request::MarkResumed { workstream_id: ws_id, view_secs })?;
-            let attach_result = target.as_deref().map(attach_pane);
-            app.show_board()?;
-            match attach_result {
-                Some(Ok(())) => app.flash("resumed — attached the pane", false),
-                Some(Err(e)) => app.flash(format!("resumed, but could not attach: {e}"), true),
-                None => app.flash("resumed (no tmux pane recorded)", true),
+            if st.suspended() {
+                let view_secs = Some(st.opened.elapsed().as_secs() as i64);
+                app.client.request(Request::MarkResumed { workstream_id: ws_id, view_secs })?;
+                let attach_result = target.as_deref().map(attach_pane);
+                app.show_board()?;
+                match attach_result {
+                    Some(Ok(())) => app.flash("resumed — attached the pane", false),
+                    Some(Err(e)) => app.flash(format!("resumed, but could not attach: {e}"), true),
+                    None => app.flash("resumed (no tmux pane recorded)", true),
+                }
+            } else {
+                // Not a resume: just jump back to the agent, no event logged.
+                match target.as_deref().map(attach_pane) {
+                    Some(Ok(())) => {
+                        app.show_board()?;
+                        app.flash("attached the pane", false);
+                    }
+                    Some(Err(e)) => app.flash(format!("could not attach: {e}"), true),
+                    None => app.flash("no tmux pane recorded for this workstream", true),
+                }
             }
         }
         _ => {}

@@ -130,7 +130,10 @@ hasn't already captured.
 
 ### 6. Resume through the note, not the scrollback
 
-`Enter` on a suspended row. The view is ordered to be read top to bottom:
+`Enter` on a suspended row. (In fact `Enter` on *any* row opens the same read-only
+view — looking is always free and never modifies anything; only `s` (new note),
+`e` (amend), or the final `Enter` write.) The view is ordered to be read top to
+bottom:
 
 1. **NEXT, rendered large** — do this first, literally. Starting a concrete action
    within seconds is what collapses the 10–30 minute wander Parnin & Rugaber measured.

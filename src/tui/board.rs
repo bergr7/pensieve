@@ -126,9 +126,9 @@ fn centered_line(area: Rect) -> Rect {
 fn hint_line(app: &App) -> Line<'static> {
     let t = app.theme;
     let pairs: &[(&str, &str)] = &[
-        ("enter", "open"),
+        ("enter", "view"),
         ("s", "suspend"),
-        ("n", "new"),
+        ("n", "track"),
         ("/", "filter"),
         ("A", "archive"),
         ("q", "quit"),
@@ -204,7 +204,7 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
             if let Some((id, _, name)) = selected {
                 app.client.request(Request::Archive { workstream_id: id })?;
                 app.refresh_board()?;
-                app.flash(format!("archived {name} — tracking it again reopens it"), false);
+                app.flash(format!("archived {name} — tracking it again starts a clean slate"), false);
             }
         }
         KeyCode::Char('s') => {
@@ -213,12 +213,9 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
             }
         }
         KeyCode::Enter => {
-            if let Some((id, status, _)) = selected {
-                if status == Status::Suspended {
-                    app.open_resume(id)?;
-                } else {
-                    app.open_suspend(id, false)?;
-                }
+            // Always the read-only view first: review, then decide.
+            if let Some((id, _, _)) = selected {
+                app.open_view(id)?;
             }
         }
         _ => {}

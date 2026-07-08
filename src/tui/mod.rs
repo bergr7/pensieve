@@ -176,14 +176,12 @@ impl App {
         Ok(())
     }
 
-    pub fn open_resume(&mut self, ws_id: i64) -> Result<()> {
+    /// Open the read-only workstream view: last note + live delta, with the
+    /// write actions (`s` new note, `e` amend, `Enter` resume/attach) a
+    /// keypress away. Every board row opens here — looking is free.
+    pub fn open_view(&mut self, ws_id: i64) -> Result<()> {
         if let Payload::Detail { detail } = self.client.request(Request::Detail { workstream_id: ws_id })? {
-            if detail.note.is_none() {
-                // Nothing to resume from; fall back to writing the first note.
-                self.view = View::Suspend(suspend::SuspendState::new(*detail, &self.theme, false));
-            } else {
-                self.view = View::Resume(resume::ResumeState::new(*detail));
-            }
+            self.view = View::Resume(resume::ResumeState::new(*detail));
         }
         Ok(())
     }

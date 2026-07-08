@@ -66,38 +66,38 @@ Idempotent, additive (your existing hooks are untouched), reversible with
 
 ## The loop
 
-1. **Track** — `n` on the board lists untracked sessions: recent Claude Code sessions
-   (CLI and Desktop, with their titles) and tmux panes (repo, branch, agent detected
-   from the foreground command). `Enter` tracks one as a workstream. A Claude CLI
-   session running inside tmux gets its pane bound too, so resume can jump to it.
-2. **Suspend** — before you switch away, `s` (or `Enter` on a non-suspended row). The form
-   shows the auto-captured agent state read-only, then three bullet fields:
-   - **done** — last thing completed (optional)
-   - **in flight** — open decisions, things that exist only in your head (optional;
-     prefilled with the unresolved in-flight bullets from your previous note)
-   - **next** — first action on return. **Required: Ctrl-S is rejected while it's empty.**
-     If bullet 1 doesn't start with an imperative verb or a conditional, it gets an amber
-     nudge — signal, never a block.
-   A live timer sits top-right: permission, not pressure. Median under a minute is the goal.
-   The form opens in insert mode; `Esc` drops to a small vim grammar for surgery —
-   `dd` delete bullet, `o` new bullet, `ciw`, and `v` select + `m` to move bullets across
-   fields (wrote it in DONE, realized it belongs in IN FLIGHT).
-   **`Ctrl-S` is the only thing that persists the note** (and suspends the workstream);
-   backing out of a modified form warns once before discarding. To return to a saved
-   note, `Enter` the suspended row: the resume view *is* your note, and `e` amends it.
-3. **Work elsewhere.** The board sorts by who needs you: `⏺ awaiting your input` and
-   `✕ failed` on top, suspended (oldest note first) next, running (spinner + gerund +
-   elapsed) at the bottom. The daemon pushes changes; no polling terminals.
-4. **Resume** — `Enter` on a suspended row. Your own note comes before raw logs: NEXT
-   bullet 1 rendered large, then the delta since you left (status, command, diff movement,
-   last output line), then in flight as a checklist (`x` to tick resolved — unticked items
-   carry into your next suspend note automatically), done collapsed under `d`. `Enter`
-   marks the workstream resumed and attaches the tmux pane; `e` amends the note; `a`
-   archives the workstream.
-5. **Archive** — `a` removes the workstream from the board and draws a line under its
-   notes: everything stays searchable in the archive view (`A`), but tracking the same
-   repo again reopens the workstream with a clean slate — no stale NEXT, no carried
-   bullets from the previous life.
+Once per session, press `n` to **track** it: the picker lists recent Claude Code
+sessions (CLI and Desktop, with their titles) and tmux panes (repo, branch, agent
+detected from the foreground command). A Claude CLI session inside tmux gets its pane
+bound too, so resume can jump to it. From then on, the journey is:
+
+1. **Work in the agent's tab or pane.** handoff watches; you do nothing.
+2. **Switching? Open handoff and select the session.** The board sorts by who needs
+   you (`⏺ awaiting your input` and `✕ failed` on top, suspended next, running at the
+   bottom); `/` filters, `j/k` moves, `Enter` opens the **workstream view**.
+3. **Review where you left off, then write the new entry.** The view is read-only:
+   your last NEXT rendered large, the delta since then (status, command, diff
+   movement, last output), IN FLIGHT as a checklist, DONE collapsed under `d`.
+   From it, `s` starts a fresh note — done / in flight / next bullet fields under the
+   auto-captured agent state, unresolved IN FLIGHT carried in — or `e` amends the last
+   note instead. NEXT is the one required field (amber verb nudge on bullet 1); the
+   live timer top-right is permission, not pressure. The form opens in insert mode;
+   `Esc` drops to a small vim grammar (`dd`, `o`, `ciw`, `v` select + `m` to move
+   bullets across fields).
+4. **`Ctrl-S` saves the note and returns you to the board** (and suspends the
+   workstream). It is the only thing that persists bullets; backing out of a modified
+   form warns once before discarding.
+5. **Look anytime without modifying anything.** `Enter` on any row is always the
+   read-only view — `Esc` backs out, nothing changed. `A` inside the view lists every
+   past note and event for that workstream; on the board it opens the full archive.
+   When you're back for real, `Enter` on the suspended row's view marks it resumed
+   and attaches the tmux pane; `x` ticks resolved IN FLIGHT items (unticked ones
+   carry into your next note automatically).
+
+**Archive** (`a`, from the board or the view) removes the workstream from the board
+and draws a line under its notes: everything stays searchable in the archive, but
+tracking the same repo again starts a clean slate — no stale NEXT, no carried bullets
+from the previous life.
 
 ## Enforcement
 
@@ -129,11 +129,11 @@ strict-mode skip count. Per-event rows ("read the note for 9s before attaching",
 
 | View | Keys |
 |---|---|
-| board | `j/k` move · `Enter` open · `s` suspend · `n` new · `a` archive · `/` filter · `A` archive view · `r` refresh · `q` quit |
+| board | `j/k` move · `Enter` view · `s` suspend · `n` track · `a` archive · `/` filter · `A` archive view · `r` refresh · `q` quit |
 | suspend (insert) | `Tab`/`Shift-Tab` field · `Enter` new bullet (on empty bullet: next field) · `Esc` normal mode · `Ctrl-S` save |
 | suspend (normal) | `h j k l w b e 0 $ G` motions · `i a A I o O` insert · `dd` delete bullet · `x D C ciw cw dw` edits · `u`/`Ctrl-R` undo/redo · `v` visual · `m` + `d/f/n` move bullet to done/in flight/next · `Ctrl-S` save · `Esc` cancel |
 | suspend (visual) | `j/k` extend · `d` delete · `m` + `d/f/n` move selection · `Esc` back |
-| resume | `Enter` attach · `x` tick in-flight · `e` amend · `a` archive · `d` toggle done · `Esc` back |
+| view / resume | `s` new note · `e` amend · `Enter` resume & attach (suspended) / jump to pane · `x` tick in-flight · `d` toggle done · `A` this workstream's history · `a` archive · `Esc` back |
 | archive | `/` search · `j/k` move · `Esc` back |
 
 ## Storage
