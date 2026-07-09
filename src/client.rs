@@ -1,6 +1,10 @@
 //! Synchronous socket client used by the TUI. A reader thread feeds every
 //! server line into a channel; requests block until their reply arrives,
 //! stashing any `changed` events seen along the way.
+//!
+//! If the daemon dies mid-session (upgrade, crash, manual kill), the next
+//! request reconnects once — respawning handoffd if needed — and retries,
+//! instead of surfacing a bare broken pipe and taking the TUI down with it.
 
 use crate::paths::Paths;
 use crate::proto::{Envelope, Payload, Request, ServerMsg};
@@ -10,15 +14,22 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::time::Duration;
 
-pub struct Client {
+struct Conn {
     writer: UnixStream,
     rx: mpsc::Receiver<ServerMsg>,
-    next_id: u64,
-    dirty: bool,
 }
 
-impl Client {
-    pub fn connect(paths: &Paths) -> Result<Client> {
+/// One request/reply exchange, separating daemon-reported errors (which must
+/// not be retried — resending a mutation could apply it twice) from transport
+/// failures (daemon gone; safe to reconnect and resend).
+enum Attempt {
+    Ok(Payload),
+    App(String),
+    Transport(anyhow::Error),
+}
+
+impl Conn {
+    fn open(paths: &Paths) -> Result<Conn> {
         let stream = UnixStream::connect(&paths.sock)
             .with_context(|| format!("cannot connect to {}", paths.sock.display()))?;
         let reader = stream.try_clone()?;
@@ -34,18 +45,18 @@ impl Client {
                 }
             }
         });
-        Ok(Client { writer: stream, rx, next_id: 1, dirty: false })
+        Ok(Conn { writer: stream, rx })
     }
 
-    /// Connect, auto-starting handoffd if it is not running yet.
-    pub fn connect_or_spawn(paths: &Paths) -> Result<Client> {
-        if let Ok(c) = Client::connect(paths) {
+    /// Open, auto-starting handoffd if it is not running yet.
+    fn open_or_spawn(paths: &Paths) -> Result<Conn> {
+        if let Ok(c) = Conn::open(paths) {
             return Ok(c);
         }
         spawn_daemon(paths)?;
         for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(50));
-            if let Ok(c) = Client::connect(paths) {
+            if let Ok(c) = Conn::open(paths) {
                 return Ok(c);
             }
         }
@@ -55,19 +66,69 @@ impl Client {
         )
     }
 
+    fn attempt(&mut self, line: &str, id: u64, dirty: &mut bool) -> Attempt {
+        if let Err(e) = self.writer.write_all(line.as_bytes()) {
+            return Attempt::Transport(e.into());
+        }
+        loop {
+            match self.rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(ServerMsg::Changed) => *dirty = true,
+                Ok(ServerMsg::Reply { id: rid, result }) if rid == id => {
+                    return match result {
+                        Ok(payload) => Attempt::Ok(payload),
+                        Err(msg) => Attempt::App(msg),
+                    }
+                }
+                Ok(ServerMsg::Reply { .. }) => {} // stale reply from a timed-out request
+                Err(e) => return Attempt::Transport(e.into()),
+            }
+        }
+    }
+}
+
+pub struct Client {
+    paths: Paths,
+    conn: Conn,
+    next_id: u64,
+    dirty: bool,
+}
+
+impl Client {
+    pub fn connect(paths: &Paths) -> Result<Client> {
+        Ok(Client { conn: Conn::open(paths)?, paths: paths.clone(), next_id: 1, dirty: false })
+    }
+
+    /// Connect, auto-starting handoffd if it is not running yet.
+    pub fn connect_or_spawn(paths: &Paths) -> Result<Client> {
+        Ok(Client {
+            conn: Conn::open_or_spawn(paths)?,
+            paths: paths.clone(),
+            next_id: 1,
+            dirty: false,
+        })
+    }
+
     pub fn request(&mut self, req: Request) -> Result<Payload> {
         let id = self.next_id;
         self.next_id += 1;
         let mut line = serde_json::to_string(&Envelope { id, req })?;
         line.push('\n');
-        self.writer.write_all(line.as_bytes())?;
-        loop {
-            match self.rx.recv_timeout(Duration::from_secs(10))? {
-                ServerMsg::Changed => self.dirty = true,
-                ServerMsg::Reply { id: rid, result } if rid == id => {
-                    return result.map_err(anyhow::Error::msg)
+        match self.conn.attempt(&line, id, &mut self.dirty) {
+            Attempt::Ok(payload) => Ok(payload),
+            Attempt::App(msg) => Err(anyhow::Error::msg(msg)),
+            Attempt::Transport(_) => {
+                self.conn = Conn::open_or_spawn(&self.paths)
+                    .context("lost connection to handoffd and could not restart it")?;
+                // The daemon restarted (or we missed events while down): make
+                // the TUI refetch even if the retried request isn't a fetch.
+                self.dirty = true;
+                match self.conn.attempt(&line, id, &mut self.dirty) {
+                    Attempt::Ok(payload) => Ok(payload),
+                    Attempt::App(msg) => Err(anyhow::Error::msg(msg)),
+                    Attempt::Transport(e) => {
+                        Err(e.context("lost connection to handoffd; reconnected, but the retry failed"))
+                    }
                 }
-                ServerMsg::Reply { .. } => {} // stale reply from a timed-out request
             }
         }
     }
@@ -75,7 +136,7 @@ impl Client {
     /// Drain pending events; true if the daemon reported state changes since
     /// the last call (the TUI refetches on true).
     pub fn take_dirty(&mut self) -> bool {
-        while let Ok(msg) = self.rx.try_recv() {
+        while let Ok(msg) = self.conn.rx.try_recv() {
             if matches!(msg, ServerMsg::Changed) {
                 self.dirty = true;
             }
