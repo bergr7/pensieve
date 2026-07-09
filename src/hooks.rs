@@ -153,6 +153,12 @@ pub fn uninstall() -> Result<()> {
                 });
             }
         }
+        // Drop event keys we emptied — leaving "Stop": [] behind is not the
+        // reversal install-hooks promises.
+        hooks.retain(|_, matchers| matchers.as_array().is_none_or(|l| !l.is_empty()));
+    }
+    if root.get("hooks").and_then(Value::as_object).is_some_and(|h| h.is_empty()) {
+        root.as_object_mut().map(|o| o.remove("hooks"));
     }
     std::fs::write(&path, serde_json::to_string_pretty(&root)? + "\n")?;
     println!("removed {removed} handoff hook(s) from {}", path.display());

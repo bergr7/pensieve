@@ -286,6 +286,9 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Char('e') if st.detail.note.is_some() => {
             app.open_suspend(ws_id, true)?;
         }
+        KeyCode::Char('e') => {
+            app.flash("no note to amend yet — s writes the first one", true);
+        }
         KeyCode::Char('A') => {
             // This workstream's full record, read-only, straight from the
             // archive: every note and event, search prefilled.

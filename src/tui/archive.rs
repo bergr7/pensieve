@@ -63,7 +63,14 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(" archive", t.accent()),
-            Span::styled(format!(" · {} entries", st.entries.len()), t.dim()),
+            Span::styled(
+                format!(
+                    " · {} {}",
+                    st.entries.len(),
+                    if st.entries.len() == 1 { "entry" } else { "entries" }
+                ),
+                t.dim(),
+            ),
         ])),
         header,
     );
