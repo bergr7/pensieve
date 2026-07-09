@@ -3,7 +3,7 @@
 //! stashing any `changed` events seen along the way.
 //!
 //! If the daemon dies mid-session (upgrade, crash, manual kill), the next
-//! request reconnects once — respawning handoffd if needed — and retries,
+//! request reconnects once — respawning pensieved if needed — and retries,
 //! instead of surfacing a bare broken pipe and taking the TUI down with it.
 
 use crate::paths::Paths;
@@ -48,7 +48,7 @@ impl Conn {
         Ok(Conn { writer: stream, rx })
     }
 
-    /// Open, auto-starting handoffd if it is not running yet.
+    /// Open, auto-starting pensieved if it is not running yet.
     fn open_or_spawn(paths: &Paths) -> Result<Conn> {
         if let Ok(c) = Conn::open(paths) {
             return Ok(c);
@@ -61,7 +61,7 @@ impl Conn {
             }
         }
         anyhow::bail!(
-            "handoffd did not come up; check {} or run `handoffd` in a terminal",
+            "pensieved did not come up; check {} or run `pensieved` in a terminal",
             paths.log.display()
         )
     }
@@ -98,7 +98,7 @@ impl Client {
         Ok(Client { conn: Conn::open(paths)?, paths: paths.clone(), next_id: 1, dirty: false })
     }
 
-    /// Connect, auto-starting handoffd if it is not running yet.
+    /// Connect, auto-starting pensieved if it is not running yet.
     pub fn connect_or_spawn(paths: &Paths) -> Result<Client> {
         Ok(Client {
             conn: Conn::open_or_spawn(paths)?,
@@ -118,7 +118,7 @@ impl Client {
             Attempt::App(msg) => Err(anyhow::Error::msg(msg)),
             Attempt::Transport(_) => {
                 self.conn = Conn::open_or_spawn(&self.paths)
-                    .context("lost connection to handoffd and could not restart it")?;
+                    .context("lost connection to pensieved and could not restart it")?;
                 // The daemon restarted (or we missed events while down): make
                 // the TUI refetch even if the retried request isn't a fetch.
                 self.dirty = true;
@@ -126,7 +126,7 @@ impl Client {
                     Attempt::Ok(payload) => Ok(payload),
                     Attempt::App(msg) => Err(anyhow::Error::msg(msg)),
                     Attempt::Transport(e) => {
-                        Err(e.context("lost connection to handoffd; reconnected, but the retry failed"))
+                        Err(e.context("lost connection to pensieved; reconnected, but the retry failed"))
                     }
                 }
             }
@@ -149,10 +149,10 @@ fn spawn_daemon(paths: &Paths) -> Result<()> {
     let bin = std::env::current_exe()
         .ok()
         .and_then(|exe| {
-            let sibling = exe.with_file_name("handoffd");
+            let sibling = exe.with_file_name("pensieved");
             sibling.exists().then_some(sibling)
         })
-        .unwrap_or_else(|| "handoffd".into());
+        .unwrap_or_else(|| "pensieved".into());
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -162,6 +162,6 @@ fn spawn_daemon(paths: &Paths) -> Result<()> {
         .stdout(std::process::Stdio::from(log.try_clone()?))
         .stderr(std::process::Stdio::from(log))
         .spawn()
-        .context("failed to start handoffd")?;
+        .context("failed to start pensieved")?;
     Ok(())
 }

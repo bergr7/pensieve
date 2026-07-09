@@ -344,7 +344,7 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
 /// switch-client re-points this terminal's tmux client at the target.
 fn attach_pane(target: &str) -> Result<(), String> {
     if std::env::var_os("TMUX").is_none() {
-        return Err("handoff is not running inside tmux".into());
+        return Err("pensieve is not running inside tmux".into());
     }
     for args in [
         ["select-window", "-t", target],

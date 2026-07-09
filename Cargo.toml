@@ -1,21 +1,21 @@
 [package]
-name = "handoff"
+name = "pensieve"
 version = "0.1.0"
 edition = "2021"
 description = "Ready-to-resume ritual for parallel coding-agent sessions"
 license = "MIT"
 
 [lib]
-name = "handoff"
+name = "pensieve"
 path = "src/lib.rs"
 
 [[bin]]
-name = "handoff"
+name = "pensieve"
 path = "src/main.rs"
 
 [[bin]]
-name = "handoffd"
-path = "src/bin/handoffd.rs"
+name = "pensieved"
+path = "src/bin/pensieved.rs"
 
 [dependencies]
 anyhow = "1"

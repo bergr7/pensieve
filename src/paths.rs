@@ -1,4 +1,4 @@
-//! Filesystem layout: everything lives under `~/.handoff/`.
+//! Filesystem layout: everything lives under `~/.pensieve/`.
 
 use anyhow::{Context, Result};
 use std::path::PathBuf;
@@ -19,20 +19,20 @@ pub struct Paths {
 
 impl Paths {
     pub fn new() -> Result<Self> {
-        if let Some(dir) = std::env::var_os("HANDOFF_DIR") {
+        if let Some(dir) = std::env::var_os("PENSIEVE_DIR") {
             return Self::in_dir(PathBuf::from(dir));
         }
         let home = dirs::home_dir().context("cannot determine home directory")?;
-        Self::in_dir(home.join(".handoff"))
+        Self::in_dir(home.join(".pensieve"))
     }
 
     pub fn in_dir(dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
         Ok(Paths {
-            db: dir.join("handoff.db"),
+            db: dir.join("pensieve.db"),
             sock: sock_path(&dir),
-            log: dir.join("handoffd.log"),
+            log: dir.join("pensieved.log"),
             config: dir.join("config"),
             dir,
         })
@@ -43,11 +43,11 @@ impl Paths {
 /// socket limit, in which case it moves to the temp dir under a name hashed
 /// from `dir`, so every process (daemon, TUI, hook) derives the same path.
 fn sock_path(dir: &std::path::Path) -> PathBuf {
-    let in_dir = dir.join("handoffd.sock");
+    let in_dir = dir.join("pensieved.sock");
     if in_dir.as_os_str().len() < SUN_PATH_MAX {
         return in_dir;
     }
-    let name = format!("handoffd-{:08x}.sock", fnv1a(dir.as_os_str().as_encoded_bytes()));
+    let name = format!("pensieved-{:08x}.sock", fnv1a(dir.as_os_str().as_encoded_bytes()));
     let short = std::env::temp_dir().join(&name);
     if short.as_os_str().len() < SUN_PATH_MAX {
         return short;
@@ -71,8 +71,8 @@ mod tests {
 
     #[test]
     fn short_dir_keeps_socket_in_dir() {
-        let dir = std::path::Path::new("/tmp/handoff-test");
-        assert_eq!(sock_path(dir), dir.join("handoffd.sock"));
+        let dir = std::path::Path::new("/tmp/pensieve-test");
+        assert_eq!(sock_path(dir), dir.join("pensieved.sock"));
     }
 
     #[test]
@@ -82,7 +82,7 @@ mod tests {
         let b = sock_path(&long);
         assert_eq!(a, b, "fallback must be deterministic");
         assert!(a.as_os_str().len() < SUN_PATH_MAX);
-        assert_ne!(a, long.join("handoffd.sock"));
+        assert_ne!(a, long.join("pensieved.sock"));
     }
 
     #[test]

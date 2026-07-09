@@ -1,4 +1,4 @@
-//! JSON-lines protocol over the unix socket between `handoff` and `handoffd`.
+//! JSON-lines protocol over the unix socket between `pensieve` and `pensieved`.
 //!
 //! Client → daemon: one `Envelope` per line. Daemon → client: one `ServerMsg`
 //! per line — either a reply correlated by id, or an unsolicited `changed`
@@ -31,9 +31,9 @@ pub enum Request {
     ResolveBullet { bullet_id: i64, resolved: bool },
     History { filter: Option<String> },
     Stats,
-    /// A Claude Code hook payload forwarded verbatim by `handoff hook`.
+    /// A Claude Code hook payload forwarded verbatim by `pensieve hook`.
     Hook { event: serde_json::Value },
-    /// A tmux focus change forwarded by `handoff focus-event` (enforcement).
+    /// A tmux focus change forwarded by `pensieve focus-event` (enforcement).
     Focus { pane: String },
     /// Strict-mode escape hatch: the human left without a note, explicitly.
     Skip { workstream_id: i64 },

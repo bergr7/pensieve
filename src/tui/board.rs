@@ -24,7 +24,7 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
 
     let rows = app.visible_rows();
     let head = Line::from(vec![
-        Span::styled(" handoff", t.accent()),
+        Span::styled(" pensieve", t.accent()),
         Span::styled(
             format!(
                 " · {} workstream{}",

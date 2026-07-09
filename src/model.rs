@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn failure_heuristic() {
-        assert!(looks_failed("error: could not compile `handoff`"));
+        assert!(looks_failed("error: could not compile `pensieve`"));
         assert!(looks_failed("thread 'main' panicked at src/main.rs:3"));
         assert!(looks_failed("2 passed; 1 FAILED"));
         assert!(!looks_failed("0 failed, 44 passed"));

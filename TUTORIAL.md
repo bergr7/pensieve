@@ -1,10 +1,10 @@
-# Using handoff properly
+# Using pensieve properly
 
 A tutorial for running 3–5 parallel agent sessions without shredding your attention.
 Every practice here is tied to a specific finding from the interruption-science
 literature; the papers are in the [bibliography](#bibliography) at the end.
 
-handoff will not make you faster at any single task. What it does — if you use it the
+pensieve will not make you faster at any single task. What it does — if you use it the
 way this tutorial describes — is cut the two hidden taxes on *switching between* tasks.
 
 ## The two taxes
@@ -26,7 +26,7 @@ Both taxes respond to the same treatment: **a short, structured, self-written no
 the moment of switching**. Leroy & Glomb (2018) tested exactly this — the
 "ready-to-resume" plan, a brief written reflection on where you are and how you'll
 pick the task back up — across four studies. It reduced attention residue and restored
-performance on the interrupting task. That intervention is what handoff's suspend view
+performance on the interrupting task. That intervention is what pensieve's suspend view
 operationalizes, and it is why the tool exists.
 
 One more reason to bother: Mark, Gudith & Klocke (2008) found people *can* absorb
@@ -37,11 +37,11 @@ optimization; it's how you keep parallel-agent work sustainable.
 ## Setup (once, ~2 minutes)
 
 ```sh
-cargo install --path .        # installs `handoff` and `handoffd`
-handoff install-hooks         # Claude Code (CLI + Desktop) pushes status changes live
+cargo install --path .        # installs `pensieve` and `pensieved`
+pensieve install-hooks         # Claude Code (CLI + Desktop) pushes status changes live
 ```
 
-Run `handoff` in its own tmux pane if you use tmux — resume can then jump you straight
+Run `pensieve` in its own tmux pane if you use tmux — resume can then jump you straight
 to a workstream's pane. Desktop-only? Skip tmux; everything else works the same.
 
 Press `n` and track your live sessions. From here on, the loop below is the whole tool.
@@ -71,7 +71,7 @@ If you run inside tmux, you don't have to remember any of this: **strict mode**
 active workstream without a note. The spec's premise is that an avoidable ritual
 dies in the first deadline week — so the escape hatch (`Ctrl-Alt-S` on an empty
 form) works, but logs a `skipped` event you will see in your own archive. Prefer a
-gentler tool? Set `enforce = nag` in `~/.handoff/config` and you get an amber
+gentler tool? Set `enforce = nag` in `~/.pensieve/config` and you get an amber
 "no note" badge on the board instead.
 
 ### 2. Write NEXT as an instruction to your future self
@@ -106,7 +106,7 @@ plan for the open goal eliminates the intrusions**, even though the goal is stil
 unfinished. You don't have to resolve "is the retry helper worth keeping?" — you have
 to *write it down* so your head stops rehearsing it while you review someone's PR.
 
-Mechanically, handoff makes these bullets durable: unresolved IN FLIGHT items carry
+Mechanically, pensieve makes these bullets durable: unresolved IN FLIGHT items carry
 into your next suspend note automatically (with lineage), and on resume they render as
 a checklist — tick them with `x` as they resolve. An open concern can survive three
 suspends and still be waiting for you. Trust that, and stop keeping it in your head.
@@ -177,7 +177,7 @@ Honestly: the studies above are mostly lab tasks and short interruptions; the 10
 minute resumption figure is from field data on programmers, but nobody has measured
 this exact ritual on parallel *agent* workflows — you're the experiment. The
 mechanisms, though, are among the better-replicated in the literature (implementation
-intentions in particular), and every design decision in handoff maps to one. The good
+intentions in particular), and every design decision in pensieve maps to one. The good
 news: the tool measures itself. The archive view (`A`) header shows your **median note
 duration** (target: under a minute), your **median resumption lag** — the time from
 pressing resume to your first prompt back to the agent, captured via the Claude Code

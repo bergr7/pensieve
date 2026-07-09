@@ -1,4 +1,4 @@
-//! handoffd: watches agent sessions, persists state, serves the TUI over a
+//! pensieved: watches agent sessions, persists state, serves the TUI over a
 //! unix socket with a JSON-lines protocol.
 
 use crate::collector::{Collector, MultiCollector};
@@ -33,22 +33,22 @@ pub struct Enforcement {
     config: Config,
     tracker: Mutex<FocusTracker>,
     last_intercept: Mutex<HashMap<i64, Instant>>,
-    /// The `handoff` binary that tmux hooks and popups invoke.
-    handoff_bin: PathBuf,
+    /// The `pensieve` binary that tmux hooks and popups invoke.
+    pensieve_bin: PathBuf,
 }
 
 impl Enforcement {
     fn new(paths: &Paths) -> Enforcement {
-        let handoff_bin = std::env::current_exe()
+        let pensieve_bin = std::env::current_exe()
             .ok()
-            .map(|e| e.with_file_name("handoff"))
+            .map(|e| e.with_file_name("pensieve"))
             .filter(|p| p.exists())
-            .unwrap_or_else(|| PathBuf::from("handoff"));
+            .unwrap_or_else(|| PathBuf::from("pensieve"));
         Enforcement {
             config: Config::load(paths),
             tracker: Mutex::new(FocusTracker::default()),
             last_intercept: Mutex::new(HashMap::new()),
-            handoff_bin,
+            pensieve_bin,
         }
     }
 
@@ -56,7 +56,7 @@ impl Enforcement {
         match self.config.mode {
             EnforceMode::Off => enforce::remove_tmux_hooks(),
             _ => {
-                enforce::install_tmux_hooks(&self.handoff_bin);
+                enforce::install_tmux_hooks(&self.pensieve_bin);
             }
         }
     }
@@ -64,7 +64,7 @@ impl Enforcement {
 
 pub async fn run(paths: Paths) -> Result<()> {
     if UnixStream::connect(&paths.sock).await.is_ok() {
-        anyhow::bail!("handoffd is already running on {}", paths.sock.display());
+        anyhow::bail!("pensieved is already running on {}", paths.sock.display());
     }
     let _ = std::fs::remove_file(&paths.sock);
 
@@ -75,7 +75,7 @@ pub async fn run(paths: Paths) -> Result<()> {
 
     let listener = UnixListener::bind(&paths.sock)
         .with_context(|| format!("cannot listen on {}", paths.sock.display()))?;
-    eprintln!("handoffd listening on {}", paths.sock.display());
+    eprintln!("pensieved listening on {}", paths.sock.display());
     enforcement.assert_tmux_hooks();
 
     {
@@ -362,7 +362,7 @@ fn handle_focus(enforcement: &Enforcement, store: &SharedStore, pane: &str) -> b
                 recent.get(&ws.id).is_some_and(|t| t.elapsed() < INTERCEPT_DEBOUNCE);
             if !debounced {
                 recent.insert(ws.id, Instant::now());
-                enforce::spawn_popup(&enforcement.handoff_bin, ws.id);
+                enforce::spawn_popup(&enforcement.pensieve_bin, ws.id);
             }
             changed
         }

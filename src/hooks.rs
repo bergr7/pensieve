@@ -1,5 +1,5 @@
-//! Claude Code hook integration: `handoff hook` forwards the payload Claude
-//! Code writes on stdin to the daemon socket, and `handoff install-hooks`
+//! Claude Code hook integration: `pensieve hook` forwards the payload Claude
+//! Code writes on stdin to the daemon socket, and `pensieve install-hooks`
 //! registers it in the user-level settings file. User-level hooks apply to
 //! both the CLI and the Desktop app (code.claude.com/docs/en/desktop).
 
@@ -30,7 +30,7 @@ pub fn forward(paths: &Paths) -> Result<()> {
 }
 
 /// Fire one request at the daemon and wait for its reply, swallowing every
-/// error. Used by the forwarders (`handoff hook`, `handoff focus-event`) —
+/// error. Used by the forwarders (`pensieve hook`, `pensieve focus-event`) —
 /// paths that must never block or fail whatever invoked them.
 pub fn send_silent(paths: &Paths, req: &crate::proto::Request) {
     let Ok(stream) = std::os::unix::net::UnixStream::connect(&paths.sock) else { return };
@@ -57,19 +57,25 @@ pub fn settings_path() -> Result<PathBuf> {
 }
 
 fn hook_command() -> Result<String> {
-    let exe = std::env::current_exe().context("cannot resolve the handoff binary path")?;
+    let exe = std::env::current_exe().context("cannot resolve the pensieve binary path")?;
     Ok(format!("{} hook", exe.display()))
 }
 
+/// Matches our forwarder entries by binary filename — both the current
+/// branding (`… /pensieve hook`) and the legacy one (`… /handoff hook`), so
+/// install/uninstall also clean up entries from before the rename.
 fn is_ours(hook: &Value) -> bool {
-    hook.get("command")
-        .and_then(Value::as_str)
-        .is_some_and(|c| c.contains("handoff") && c.trim_end().ends_with(" hook"))
+    let Some(c) = hook.get("command").and_then(Value::as_str) else { return false };
+    let Some(bin) = c.trim_end().strip_suffix(" hook") else { return false };
+    matches!(
+        std::path::Path::new(bin.trim_end()).file_name().and_then(|n| n.to_str()),
+        Some("pensieve") | Some("handoff")
+    )
 }
 
 /// Register (or repoint) the forwarder for every event in `EVENTS`.
 /// Non-destructive: other hooks in the file are left untouched; an existing
-/// handoff entry is updated in place, so this is idempotent and survives the
+/// pensieve entry is updated in place, so this is idempotent and survives the
 /// binary moving.
 pub fn install() -> Result<()> {
     let path = settings_path()?;
@@ -101,7 +107,8 @@ pub fn install() -> Result<()> {
         let Some(list) = matchers.as_array_mut() else {
             anyhow::bail!("hooks.{event} in {} is not an array", path.display());
         };
-        // Drop any stale handoff entries (old binary path), then add ours.
+        // Drop any stale entries (old binary path, legacy handoff name),
+        // then add ours.
         for m in list.iter_mut() {
             if let Some(inner) = m.get_mut("hooks").and_then(Value::as_array_mut) {
                 inner.retain(|h| !is_ours(h));
@@ -126,7 +133,7 @@ pub fn install() -> Result<()> {
     Ok(())
 }
 
-/// Remove every handoff entry; leaves the rest of the file untouched.
+/// Remove every pensieve entry; leaves the rest of the file untouched.
 pub fn uninstall() -> Result<()> {
     let path = settings_path()?;
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -161,7 +168,7 @@ pub fn uninstall() -> Result<()> {
         root.as_object_mut().map(|o| o.remove("hooks"));
     }
     std::fs::write(&path, serde_json::to_string_pretty(&root)? + "\n")?;
-    println!("removed {removed} handoff hook(s) from {}", path.display());
+    println!("removed {removed} pensieve hook(s) from {}", path.display());
     Ok(())
 }
 
@@ -171,9 +178,9 @@ mod tests {
 
     #[test]
     fn ours_detection() {
-        assert!(is_ours(&json!({"type":"command","command":"/usr/local/bin/handoff hook"})));
-        assert!(is_ours(&json!({"command":"/tmp/x/handoff hook"})));
-        assert!(!is_ours(&json!({"command":"handoffd"})));
+        assert!(is_ours(&json!({"type":"command","command":"/usr/local/bin/pensieve hook"})));
+        assert!(is_ours(&json!({"command":"/tmp/x/pensieve hook"})));
+        assert!(!is_ours(&json!({"command":"pensieved"})));
         assert!(!is_ours(&json!({"command":"echo hook"})));
         assert!(!is_ours(&json!({"type":"command"})));
     }

@@ -16,7 +16,7 @@ pub trait Collector: Send + Sync {
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "tcsh"];
 
 /// Our own binaries never become workstreams.
-const SELF_BINS: &[&str] = &["handoff", "handoffd"];
+const SELF_BINS: &[&str] = &["pensieve", "pensieved"];
 
 /// Field separator for tmux -F output. tmux sanitizes control characters and
 /// non-ASCII in expanded formats to `_` (verified on tmux 3.7), so this must
