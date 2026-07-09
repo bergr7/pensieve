@@ -2,7 +2,7 @@
 
 use super::{truncate, App, View};
 use crate::model::Candidate;
-use crate::proto::Request;
+use crate::proto::{Payload, Request};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout};
@@ -105,9 +105,18 @@ pub(super) fn on_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Enter => {
             if let Some(c) = st.candidates.get(st.sel).cloned() {
                 let name = c.name.clone();
-                app.client.request(Request::Track { candidate: c })?;
+                let reply = app.client.request(Request::Track { candidate: c })?;
                 app.show_board()?;
-                app.flash(format!("tracking {name}"), false);
+                if matches!(reply, Payload::Tracked { rebound: true }) {
+                    // One workstream per repo+branch: the previous session
+                    // binding was just replaced — say so instead of hiding it.
+                    app.flash(
+                        format!("{name} was already tracked — rebound to the selected session"),
+                        true,
+                    );
+                } else {
+                    app.flash(format!("tracking {name}"), false);
+                }
             }
         }
         _ => {}

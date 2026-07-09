@@ -1,4 +1,4 @@
-//! handoffd: watches agent sessions, persists state, serves the TUI over a
+//! pensieved: watches agent sessions, persists state, serves the TUI over a
 //! unix socket with a JSON-lines protocol.
 
 use crate::collector::{Collector, MultiCollector};
@@ -7,7 +7,7 @@ use crate::model::sort_board;
 use crate::paths::Paths;
 use crate::proto::{Envelope, Payload, Request, ServerMsg};
 use crate::store::Store;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::Utc;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -33,22 +33,22 @@ pub struct Enforcement {
     config: Config,
     tracker: Mutex<FocusTracker>,
     last_intercept: Mutex<HashMap<i64, Instant>>,
-    /// The `handoff` binary that tmux hooks and popups invoke.
-    handoff_bin: PathBuf,
+    /// The `pensieve` binary that tmux hooks and popups invoke.
+    pensieve_bin: PathBuf,
 }
 
 impl Enforcement {
     fn new(paths: &Paths) -> Enforcement {
-        let handoff_bin = std::env::current_exe()
+        let pensieve_bin = std::env::current_exe()
             .ok()
-            .map(|e| e.with_file_name("handoff"))
+            .map(|e| e.with_file_name("pensieve"))
             .filter(|p| p.exists())
-            .unwrap_or_else(|| PathBuf::from("handoff"));
+            .unwrap_or_else(|| PathBuf::from("pensieve"));
         Enforcement {
             config: Config::load(paths),
             tracker: Mutex::new(FocusTracker::default()),
             last_intercept: Mutex::new(HashMap::new()),
-            handoff_bin,
+            pensieve_bin,
         }
     }
 
@@ -56,7 +56,7 @@ impl Enforcement {
         match self.config.mode {
             EnforceMode::Off => enforce::remove_tmux_hooks(),
             _ => {
-                enforce::install_tmux_hooks(&self.handoff_bin);
+                enforce::install_tmux_hooks(&self.pensieve_bin);
             }
         }
     }
@@ -64,7 +64,7 @@ impl Enforcement {
 
 pub async fn run(paths: Paths) -> Result<()> {
     if UnixStream::connect(&paths.sock).await.is_ok() {
-        anyhow::bail!("handoffd is already running on {}", paths.sock.display());
+        anyhow::bail!("pensieved is already running on {}", paths.sock.display());
     }
     let _ = std::fs::remove_file(&paths.sock);
 
@@ -73,8 +73,9 @@ pub async fn run(paths: Paths) -> Result<()> {
     let enforcement = Arc::new(Enforcement::new(&paths));
     let (tx, _) = broadcast::channel::<()>(64);
 
-    let listener = UnixListener::bind(&paths.sock)?;
-    eprintln!("handoffd listening on {}", paths.sock.display());
+    let listener = UnixListener::bind(&paths.sock)
+        .with_context(|| format!("cannot listen on {}", paths.sock.display()))?;
+    eprintln!("pensieved listening on {}", paths.sock.display());
     enforcement.assert_tmux_hooks();
 
     {
@@ -241,7 +242,9 @@ fn process(
             (Ok(Payload::Candidates { candidates }), false)
         }
         Request::Track { candidate } => (
-            s.track(&candidate, now).map(|_| Payload::Unit).map_err(|e| e.to_string()),
+            s.track(&candidate, now)
+                .map(|(_, rebound)| Payload::Tracked { rebound })
+                .map_err(|e| e.to_string()),
             true,
         ),
         Request::Detail { workstream_id } => {
@@ -359,7 +362,7 @@ fn handle_focus(enforcement: &Enforcement, store: &SharedStore, pane: &str) -> b
                 recent.get(&ws.id).is_some_and(|t| t.elapsed() < INTERCEPT_DEBOUNCE);
             if !debounced {
                 recent.insert(ws.id, Instant::now());
-                enforce::spawn_popup(&enforcement.handoff_bin, ws.id);
+                enforce::spawn_popup(&enforcement.pensieve_bin, ws.id);
             }
             changed
         }

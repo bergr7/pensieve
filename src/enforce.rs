@@ -1,5 +1,5 @@
 //! Enforcement (SPEC §7): the ritual must be unavoidable. tmux focus hooks
-//! report every focus change to the daemon via `handoff focus-event`; when
+//! report every focus change to the daemon via `pensieve focus-event`; when
 //! the human switches away from a recently active, unsuspended workstream,
 //! strict mode pops the suspend ritual over the switch (tmux display-popup)
 //! and nag mode marks the row with a "no note" badge until a note is written.
@@ -38,7 +38,7 @@ impl Default for Config {
 }
 
 pub const DEFAULT_CONFIG: &str = "\
-# handoff configuration
+# pensieve configuration
 #
 # enforce — what happens when you switch tmux focus away from a workstream
 # that was active in the last few minutes without writing a suspend note:
@@ -79,7 +79,7 @@ impl Config {
         cfg
     }
 
-    /// Load from `<HANDOFF_DIR>/config`, writing a commented default file on
+    /// Load from `<PENSIEVE_DIR>/config`, writing a commented default file on
     /// first run so the knob is discoverable.
     pub fn load(paths: &Paths) -> Config {
         match std::fs::read_to_string(&paths.config) {
@@ -151,8 +151,8 @@ pub(crate) fn pane_activity_age(pane_id: &str) -> Option<i64> {
 /// are server state, not config, so the daemon re-asserts them periodically —
 /// a restarted tmux server heals within a minute. Slot-indexed, so user hooks
 /// are untouched.
-pub fn install_tmux_hooks(handoff_bin: &Path) -> bool {
-    let cmd = format!("run-shell -b \"{} focus-event '#{{pane_id}}'\"", handoff_bin.display());
+pub fn install_tmux_hooks(pensieve_bin: &Path) -> bool {
+    let cmd = format!("run-shell -b \"{} focus-event '#{{pane_id}}'\"", pensieve_bin.display());
     // pane-focus-in only fires with focus-events on.
     let mut ok = cmd_stdout("tmux", &["set-option", "-g", "focus-events", "on"]).is_some();
     for hook in ["pane-focus-in", "client-session-changed"] {
@@ -171,12 +171,12 @@ pub fn remove_tmux_hooks() {
 
 /// Pop the suspend ritual over whatever the human is looking at. Best-effort:
 /// display-popup needs tmux ≥ 3.2; on failure the badge still stands.
-pub fn spawn_popup(handoff_bin: &Path, ws_id: i64) {
+pub fn spawn_popup(pensieve_bin: &Path, ws_id: i64) {
     let Some(clients) = cmd_stdout("tmux", &["list-clients", "-F", "#{client_name}"]) else {
         return;
     };
     let Some(client) = clients.lines().next().map(str::to_string) else { return };
-    let inner = format!("{} suspend-popup {}", handoff_bin.display(), ws_id);
+    let inner = format!("{} suspend-popup {}", pensieve_bin.display(), ws_id);
     let _ = std::process::Command::new("tmux")
         .args(["display-popup", "-c", &client, "-E", "-w", "80%", "-h", "75%", &inner])
         .stdin(std::process::Stdio::null())
@@ -185,7 +185,7 @@ pub fn spawn_popup(handoff_bin: &Path, ws_id: i64) {
         .spawn();
 }
 
-/// `handoff focus-event <pane>`: forward a tmux focus change to the daemon.
+/// `pensieve focus-event <pane>`: forward a tmux focus change to the daemon.
 /// Same discipline as the Claude hook forwarder — silent, exit 0 always.
 pub fn forward_focus(paths: &Paths, pane: &str) {
     crate::hooks::send_silent(paths, &crate::proto::Request::Focus { pane: pane.to_string() });

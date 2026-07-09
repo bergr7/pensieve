@@ -1,4 +1,4 @@
-//! The handoff TUI: stateless client over the daemon. Board, suspend ritual,
+//! The pensieve TUI: stateless client over the daemon. Board, suspend ritual,
 //! resume view, discover picker, archive.
 
 mod archive;
@@ -27,7 +27,7 @@ pub fn run(client: Client) -> Result<()> {
     result
 }
 
-/// Strict-mode interception (`handoff suspend-popup <ws-id>`): the suspend
+/// Strict-mode interception (`pensieve suspend-popup <ws-id>`): the suspend
 /// ritual alone, inside a tmux popup. Saving or backing out closes the popup;
 /// backing out logs a `skipped` event.
 pub fn run_popup(client: Client, ws_id: i64) -> Result<()> {

@@ -24,7 +24,7 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
 
     let rows = app.visible_rows();
     let head = Line::from(vec![
-        Span::styled(" handoff", t.accent()),
+        Span::styled(" pensieve", t.accent()),
         Span::styled(
             format!(
                 " · {} workstream{}",
@@ -38,7 +38,7 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
 
     if rows.is_empty() {
         let msg = if app.filter.is_empty() {
-            "no workstreams — press n to track a tmux pane"
+            "no workstreams — press n to track a Claude Code session or tmux pane"
         } else {
             "nothing matches the filter"
         };

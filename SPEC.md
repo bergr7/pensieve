@@ -1,4 +1,4 @@
-# handoff — v1 specification
+# pensieve — v1 specification
 
 A local terminal application for managing context switches across parallel coding-agent sessions. It implements the "ready-to-resume" protocol (Leroy & Glomb, 2018) as an enforced, sub-60-second ritual at every session switch, and auto-captures agent state so the human only writes what the machine cannot observe.
 
@@ -22,7 +22,7 @@ Two processes, local only, no network dependencies:
 
 ```
 ┌─────────────────────────┐        unix socket        ┌──────────────────┐
-│  handoffd (daemon)      │ ◄───────────────────────► │  handoff (TUI)   │
+│  pensieved (daemon)      │ ◄───────────────────────► │  pensieve (TUI)   │
 │  · collectors           │                           │  · board view    │
 │  · state store (SQLite) │                           │  · suspend view  │
 │  · event stream         │                           │  · resume view   │
@@ -30,8 +30,8 @@ Two processes, local only, no network dependencies:
                                                       └──────────────────┘
 ```
 
-- `handoffd` runs as a user-level background process (launchd/systemd user unit). It watches agent session artifacts, normalizes them into workstream snapshots, and persists everything to SQLite.
-- `handoff` is the TUI client. Stateless; renders daemon state and writes notes back through the socket.
+- `pensieved` runs as a user-level background process (launchd/systemd user unit). It watches agent session artifacts, normalizes them into workstream snapshots, and persists everything to SQLite.
+- `pensieve` is the TUI client. Stateless; renders daemon state and writes notes back through the socket.
 - Everything is read-only toward the agents except one action: attaching to a tmux pane on resume.
 
 ---
@@ -208,7 +208,7 @@ Aesthetic reference is Claude Code's TUI language (warm restraint, one accent, d
 | storage | SQLite via `rusqlite` (WAL mode) |
 | IPC | unix domain socket, JSON-lines protocol |
 | file watching | `notify` |
-| packaging | single binary each for `handoff` / `handoffd`; Homebrew formula later |
+| packaging | single binary each for `pensieve` / `pensieved`; Homebrew formula later |
 
 Platforms: macOS + Linux. Windows is a non-goal for v1.
 

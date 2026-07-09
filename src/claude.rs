@@ -6,7 +6,7 @@
 //!
 //! The JSONL record schema is officially internal and version-unstable, so
 //! everything here parses defensively via `serde_json::Value` and treats
-//! hooks (`hook_transition`, fed by `handoff hook`) as the authoritative
+//! hooks (`hook_transition`, fed by `pensieve hook`) as the authoritative
 //! low-latency signal; tailing is the poll-time fallback that also recovers
 //! state after daemon restarts.
 
@@ -116,7 +116,7 @@ pub struct HookTransition {
     pub prompt: bool,
 }
 
-/// Map a hook payload (delivered by `handoff hook` on the daemon socket) to
+/// Map a hook payload (delivered by `pensieve hook` on the daemon socket) to
 /// a status transition. Events per code.claude.com/docs/en/hooks:
 /// `UserPromptSubmit`/`SessionStart` → running; `Stop` → the turn ended and
 /// the agent waits; `Notification` → waiting (permission prompt, idle,
