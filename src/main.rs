@@ -3,12 +3,28 @@
 
 use anyhow::Result;
 
+const HELP: &str = "\
+handoff — ready-to-resume ritual for parallel coding-agent sessions
+
+usage: handoff                    open the board (TUI; needs a terminal)
+       handoff install-hooks      register `handoff hook` in ~/.claude/settings.json
+       handoff uninstall-hooks    remove those hooks again
+       handoff --version | -V     print version
+       handoff --help | -h        this text
+
+`handoff hook`, `focus-event` and `suspend-popup` are plumbing invoked by
+Claude Code, tmux and handoffd; you never run them yourself.";
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     if let Some(arg) = args.next() {
         match arg.as_str() {
             "--version" | "-V" => {
                 println!("handoff {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--help" | "-h" | "help" => {
+                println!("{HELP}");
                 return Ok(());
             }
             // Invoked by Claude Code on Stop/Notification/…; forwards the
@@ -41,10 +57,7 @@ fn main() -> Result<()> {
                 return handoff::tui::run_popup(client, ws_id);
             }
             other => {
-                eprintln!(
-                    "unknown argument: {other}\n\
-                     usage: handoff [--version | install-hooks | uninstall-hooks]"
-                );
+                eprintln!("unknown argument: {other}\n{HELP}");
                 std::process::exit(2);
             }
         }
