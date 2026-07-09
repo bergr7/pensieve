@@ -102,7 +102,10 @@ pub(super) fn draw(app: &App, f: &mut Frame) {
                 };
                 let mut spans = vec![
                     Span::styled(if selected { " ▸ " } else { "   " }, t.accent()),
-                    Span::styled(e.ts.format("%m-%d %H:%M ").to_string(), t.faint()),
+                    Span::styled(
+                        e.ts.with_timezone(&chrono::Local).format("%m-%d %H:%M ").to_string(),
+                        t.faint(),
+                    ),
                     Span::styled(format!("{:<24}", truncate(&name, 23)), Style::default().fg(t.text)),
                     Span::styled(format!("{:<11}", e.kind), kind_style),
                     Span::styled(truncate(&e.text, 80), t.dim()),
