@@ -47,6 +47,9 @@ pub enum Payload {
     Detail { detail: Box<Detail> },
     History { entries: Vec<HistoryEntry> },
     Stats { stats: Stats },
+    /// Reply to `Track`; `rebound` means an already-tracked workstream was
+    /// switched to the selected session rather than a new one appearing.
+    Tracked { rebound: bool },
     Unit,
 }
 

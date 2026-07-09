@@ -7,7 +7,7 @@ use crate::model::sort_board;
 use crate::paths::Paths;
 use crate::proto::{Envelope, Payload, Request, ServerMsg};
 use crate::store::Store;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::Utc;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -73,7 +73,8 @@ pub async fn run(paths: Paths) -> Result<()> {
     let enforcement = Arc::new(Enforcement::new(&paths));
     let (tx, _) = broadcast::channel::<()>(64);
 
-    let listener = UnixListener::bind(&paths.sock)?;
+    let listener = UnixListener::bind(&paths.sock)
+        .with_context(|| format!("cannot listen on {}", paths.sock.display()))?;
     eprintln!("handoffd listening on {}", paths.sock.display());
     enforcement.assert_tmux_hooks();
 
@@ -241,7 +242,9 @@ fn process(
             (Ok(Payload::Candidates { candidates }), false)
         }
         Request::Track { candidate } => (
-            s.track(&candidate, now).map(|_| Payload::Unit).map_err(|e| e.to_string()),
+            s.track(&candidate, now)
+                .map(|(_, rebound)| Payload::Tracked { rebound })
+                .map_err(|e| e.to_string()),
             true,
         ),
         Request::Detail { workstream_id } => {
