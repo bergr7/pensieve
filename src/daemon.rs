@@ -241,7 +241,9 @@ fn process(
             (Ok(Payload::Candidates { candidates }), false)
         }
         Request::Track { candidate } => (
-            s.track(&candidate, now).map(|_| Payload::Unit).map_err(|e| e.to_string()),
+            s.track(&candidate, now)
+                .map(|(_, rebound)| Payload::Tracked { rebound })
+                .map_err(|e| e.to_string()),
             true,
         ),
         Request::Detail { workstream_id } => {

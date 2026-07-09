@@ -169,27 +169,35 @@ impl Store {
     /// Track a discovered candidate. Reuses a live workstream for the same
     /// session, pane, or repo+branch; reopens an archived one instead of
     /// duplicating it. Known identities are never clobbered with NULLs.
-    pub fn track(&mut self, c: &Candidate, now: DateTime<Utc>) -> Result<Workstream> {
-        let existing: Option<i64> = self
+    ///
+    /// The bool is true when tracking rebound a live workstream from one
+    /// session to another (one workstream per repo+branch, so the previous
+    /// binding is gone) — the TUI tells the human instead of staying silent.
+    pub fn track(&mut self, c: &Candidate, now: DateTime<Utc>) -> Result<(Workstream, bool)> {
+        let existing: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT id FROM workstream
+                "SELECT id, session_id FROM workstream
                  WHERE status != 'archived' AND (
                        (?1 IS NOT NULL AND session_id = ?1)
                     OR (?2 IS NOT NULL AND tmux_target = ?2)
                     OR (repo_path = ?3 AND branch = ?4))
                  ORDER BY id DESC LIMIT 1",
                 params![c.session_id, c.tmux_target, c.repo_path, c.branch],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if let Some(id) = existing {
+        if let Some((id, prev_session)) = existing {
+            let rebound = matches!(
+                (&c.session_id, &prev_session),
+                (Some(new), Some(old)) if new != old
+            );
             self.conn.execute(
                 "UPDATE workstream SET tmux_target=COALESCE(?1, tmux_target),
                         session_id=COALESCE(?2, session_id), agent_kind=?3 WHERE id=?4",
                 params![c.tmux_target, c.session_id, c.agent_kind.as_str(), id],
             )?;
-            return self.workstream(id);
+            return Ok((self.workstream(id)?, rebound));
         }
 
         let archived: Option<i64> = self
@@ -209,7 +217,7 @@ impl Store {
                 params![ts(now), c.tmux_target, c.session_id, c.agent_kind.as_str(), id],
             )?;
             self.add_event(id, "reopened", None, now)?;
-            return self.workstream(id);
+            return Ok((self.workstream(id)?, false));
         }
 
         self.conn.execute(
@@ -217,7 +225,7 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?7)",
             params![c.name, c.repo_path, c.branch, c.agent_kind.as_str(), c.tmux_target, c.session_id, ts(now)],
         )?;
-        self.workstream(self.conn.last_insert_rowid())
+        Ok((self.workstream(self.conn.last_insert_rowid())?, false))
     }
 
     /// Look up the non-archived workstream bound to a native session id
@@ -679,19 +687,38 @@ mod tests {
     fn track_is_idempotent() {
         let mut s = store();
         let now = Utc::now();
-        let a = s.track(&candidate(), now).unwrap();
-        let b = s.track(&candidate(), now).unwrap();
+        let a = s.track(&candidate(), now).unwrap().0;
+        let b = s.track(&candidate(), now).unwrap().0;
         assert_eq!(a.id, b.id);
         assert_eq!(s.active_workstreams().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn track_reports_session_rebind() {
+        let mut s = store();
+        let now = Utc::now();
+        let mut a = candidate();
+        a.tmux_target = None;
+        a.session_id = Some("session-a".into());
+        let mut b = a.clone();
+        b.session_id = Some("session-b".into());
+
+        let (_, rebound) = s.track(&a, now).unwrap();
+        assert!(!rebound, "first track is not a rebind");
+        let (_, rebound) = s.track(&a, now).unwrap();
+        assert!(!rebound, "same session is not a rebind");
+        let (ws, rebound) = s.track(&b, now).unwrap();
+        assert!(rebound, "same repo+branch, different session rebinds");
+        assert_eq!(ws.session_id.as_deref(), Some("session-b"));
     }
 
     #[test]
     fn track_reopens_archived() {
         let mut s = store();
         let now = Utc::now();
-        let a = s.track(&candidate(), now).unwrap();
+        let a = s.track(&candidate(), now).unwrap().0;
         s.archive(a.id, now).unwrap();
-        let b = s.track(&candidate(), now).unwrap();
+        let b = s.track(&candidate(), now).unwrap().0;
         assert_eq!(a.id, b.id);
         assert_eq!(b.status, Status::Running);
         let hist = s.history(None).unwrap();
@@ -702,7 +729,7 @@ mod tests {
     fn archive_removes_from_board_and_reopen_starts_clean() {
         let mut s = store();
         let t0 = Utc::now();
-        let ws = s.track(&candidate(), t0).unwrap();
+        let ws = s.track(&candidate(), t0).unwrap().0;
         s.insert_note(
             ws.id,
             20,
@@ -718,7 +745,7 @@ mod tests {
 
         // Reopening starts a clean life: no resume note, no carry, no hint —
         // the old bullets live on only in the archive history.
-        let ws = s.track(&candidate(), t0 + chrono::Duration::seconds(3)).unwrap();
+        let ws = s.track(&candidate(), t0 + chrono::Duration::seconds(3)).unwrap().0;
         let d = s.detail(ws.id).unwrap();
         assert!(d.note.is_none());
         assert!(d.carry.is_empty());
@@ -739,18 +766,18 @@ mod tests {
         let mut c = candidate();
         c.tmux_target = None;
         c.session_id = Some("sess-1".into());
-        let a = s.track(&c, now).unwrap();
+        let a = s.track(&c, now).unwrap().0;
 
         // Same session rediscovered from a different cwd → same workstream,
         // and a later pane binding doesn't erase the session id.
         let mut c2 = c.clone();
         c2.repo_path = "/tmp/elsewhere".into();
-        let b = s.track(&c2, now).unwrap();
+        let b = s.track(&c2, now).unwrap().0;
         assert_eq!(a.id, b.id);
 
         let mut pane = candidate(); // tmux pane, same repo+branch, no session
         pane.session_id = None;
-        let d = s.track(&pane, now).unwrap();
+        let d = s.track(&pane, now).unwrap().0;
         assert_eq!(d.id, a.id);
         assert_eq!(d.session_id.as_deref(), Some("sess-1"));
         assert_eq!(d.tmux_target.as_deref(), Some("%3"));
@@ -798,7 +825,7 @@ mod tests {
     fn note_requires_next() {
         let mut s = store();
         let now = Utc::now();
-        let ws = s.track(&candidate(), now).unwrap();
+        let ws = s.track(&candidate(), now).unwrap().0;
         let err = s.insert_note(ws.id, 30, &[nb(Field::Done, "a thing")], now);
         assert!(err.is_err());
         let err = s.insert_note(ws.id, 30, &[nb(Field::Next, "   ")], now);
@@ -809,7 +836,7 @@ mod tests {
     fn suspend_and_carry_over() {
         let mut s = store();
         let now = Utc::now();
-        let ws = s.track(&candidate(), now).unwrap();
+        let ws = s.track(&candidate(), now).unwrap().0;
         let note = s
             .insert_note(
                 ws.id,
@@ -863,7 +890,7 @@ mod tests {
     fn empty_bullets_are_dropped() {
         let mut s = store();
         let now = Utc::now();
-        let ws = s.track(&candidate(), now).unwrap();
+        let ws = s.track(&candidate(), now).unwrap().0;
         let note = s
             .insert_note(
                 ws.id,
@@ -879,7 +906,7 @@ mod tests {
     fn board_carries_next_hint() {
         let mut s = store();
         let now = Utc::now();
-        let ws = s.track(&candidate(), now).unwrap();
+        let ws = s.track(&candidate(), now).unwrap().0;
         s.insert_note(ws.id, 5, &[nb(Field::Next, "verify batch size arg")], now)
             .unwrap();
         let rows = s.board().unwrap();
@@ -892,7 +919,7 @@ mod tests {
     fn snapshot_dedupe() {
         let mut s = store();
         let now = Utc::now();
-        let ws = s.track(&candidate(), now).unwrap();
+        let ws = s.track(&candidate(), now).unwrap().0;
         let snap = SnapData {
             status: Status::Running,
             last_command: Some("cargo".into()),
@@ -916,7 +943,7 @@ mod tests {
     fn apply_status_respects_human_states() {
         let mut s = store();
         let now = Utc::now();
-        let ws = s.track(&candidate(), now).unwrap();
+        let ws = s.track(&candidate(), now).unwrap().0;
         s.insert_note(ws.id, 5, &[nb(Field::Next, "run tests")], now).unwrap();
         let ws = s.workstream(ws.id).unwrap();
         assert!(!s.apply_status(&ws, Status::Running, now).unwrap());
@@ -932,7 +959,7 @@ mod tests {
     fn resumption_lag_is_recorded_once() {
         let mut s = store();
         let t0 = Utc::now();
-        let ws = s.track(&candidate(), t0).unwrap();
+        let ws = s.track(&candidate(), t0).unwrap().0;
         s.insert_note(ws.id, 5, &[nb(Field::Next, "run tests")], t0).unwrap();
 
         // Nothing armed yet: activity without a resume records nothing.
@@ -967,7 +994,7 @@ mod tests {
     fn needs_note_lifecycle() {
         let mut s = store();
         let now = Utc::now();
-        let ws = s.track(&candidate(), now).unwrap();
+        let ws = s.track(&candidate(), now).unwrap().0;
         assert!(!ws.needs_note);
 
         // Badge on the transition, idempotent afterwards.
@@ -987,7 +1014,7 @@ mod tests {
     fn skips_are_logged_and_counted() {
         let mut s = store();
         let now = Utc::now();
-        let ws = s.track(&candidate(), now).unwrap();
+        let ws = s.track(&candidate(), now).unwrap().0;
         s.skip(ws.id, now).unwrap();
         s.skip(ws.id, now).unwrap();
         assert_eq!(s.stats().unwrap().skip_count, 2);
@@ -1004,7 +1031,7 @@ mod tests {
     fn stats_medians() {
         let mut s = store();
         let t0 = Utc::now();
-        let ws = s.track(&candidate(), t0).unwrap();
+        let ws = s.track(&candidate(), t0).unwrap().0;
         assert_eq!(s.stats().unwrap().median_note_secs, None);
 
         for (i, secs) in [30i64, 50, 10].iter().enumerate() {
@@ -1039,7 +1066,7 @@ mod tests {
     fn resume_delta_baseline() {
         let mut s = store();
         let t0 = Utc::now();
-        let ws = s.track(&candidate(), t0).unwrap();
+        let ws = s.track(&candidate(), t0).unwrap().0;
         let snap = SnapData {
             status: Status::Running,
             last_command: Some("cargo".into()),
@@ -1064,7 +1091,7 @@ mod tests {
     fn history_filter() {
         let mut s = store();
         let now = Utc::now();
-        let ws = s.track(&candidate(), now).unwrap();
+        let ws = s.track(&candidate(), now).unwrap().0;
         s.insert_note(ws.id, 5, &[nb(Field::Next, "verify migration output")], now)
             .unwrap();
         s.archive(ws.id, now).unwrap();
